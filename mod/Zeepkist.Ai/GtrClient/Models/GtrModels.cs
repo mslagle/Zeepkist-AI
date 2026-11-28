@@ -53,6 +53,7 @@ namespace Zeepkist.Ai.GtrClient.Models
 
     public class GhostFrame
     {
+        public float Time;
         public UnityEngine.Vector3 Position;
         public UnityEngine.Quaternion Rotation;
         public float Speed;

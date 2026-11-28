@@ -68,9 +68,13 @@ namespace Zeepkist.Ai
         private static bool isRoundActive = false;
         private static bool isRewardFrozen = false;
         private static float lastFrozenReward = 0f;
+        private static volatile bool pendingReset = false;
+        private static volatile bool isPhysicsPaused = false;
+        private static int spawnCount = 0;
 
         private static GtrClient.GtrClient gtrClient;
         private static List<GhostFrame> cachedFrames = null;
+        private static List<List<GhostFrame>> cachedAltGhosts = null;
         private static string cachedHash = "";
         private static List<BlockTriggerFinishOrCheckpoint> currentCheckpoints = new List<BlockTriggerFinishOrCheckpoint>();
         private static BlockTriggerFinishOrCheckpoint currentFinish = null;
@@ -162,6 +166,7 @@ namespace Zeepkist.Ai
             };
 
             RacingApi.PlayerSpawned += () => {
+                Interlocked.Increment(ref spawnCount);
                 isRoundActive = true;
                 nextCheckpointIndex = 0;
                 InitializeCheckpoints();
@@ -186,7 +191,7 @@ namespace Zeepkist.Ai
                     try {
                         if (PlayerManager.Instance?.currentMaster?.carSetups != null && PlayerManager.Instance.currentMaster.carSetups.Count > 0) {
                             playerCar = PlayerManager.Instance.currentMaster.carSetups.First().cc;
-                            staticLogger.LogInfo($"[AI_DEBUG] PlayerSpawned: Resolved playerCar successfully.");
+                            staticLogger.LogInfo($"[AI_DEBUG] PlayerSpawned (Spawn #{spawnCount}): Resolved playerCar successfully.");
                         } else {
                             staticLogger.LogWarning($"[AI_DEBUG] PlayerSpawned: carSetups is empty!");
                         }
@@ -214,6 +219,11 @@ namespace Zeepkist.Ai
                 lastResetReason = "Crashed: " + reason; 
             };
             RacingApi.CrossedFinishLine += (time) => { 
+                float authorTime = 0f;
+                try { authorTime = LevelApi.CurrentLevel != null ? LevelApi.CurrentLevel.TimeAuthor : 0f; } catch { }
+                bool beatAuthor = authorTime > 0f && time <= authorTime;
+                staticLogger?.LogInfo($"[AI_DEBUG] RacingApi.CrossedFinishLine FIRED! Time={time:F3}s");
+                staticLogger?.LogInfo($"[AI_FINISH] Level={currentLevelHash} Time={time:F3}s AuthorTime={authorTime:F3}s BeatAuthor={beatAuthor}");
                 playerCar = null; 
                 isRoundActive = false; 
                 isRewardFrozen = true; 
@@ -281,6 +291,19 @@ namespace Zeepkist.Ai
 
                 if (targetLevel != null) break;
             }
+
+            try
+            {
+                var advLevels = PlayerManager.Instance?.allAdventureLevelsSO?.Levels;
+                if (advLevels != null)
+                {
+                    foreach (var lvl in advLevels.Where(l => l != null).OrderBy(l => l.UID))
+                    {
+                        Logger.LogInfo($"[AI_ADV_LIST] UID={lvl.UID} Name='{lvl.Name}' AuthorTime={lvl.TimeAuthor:F3}s GoldTime={lvl.TimeGold:F3}s");
+                    }
+                }
+            }
+            catch { }
 
             try
             {
@@ -364,27 +387,49 @@ namespace Zeepkist.Ai
         {
             if (hash == "Unknown") return;
             try {
-                string url = await gtrClient.GetBestGhostUrl(hash);
-                if (string.IsNullOrEmpty(url)) {
-                    staticLogger?.LogError($"[AI_DEBUG] No ghost URL found for {hash}. AI tracking will be disabled.");
+                List<string> urls = await gtrClient.GetMultiPercentileGhostUrls(hash);
+                if (urls == null || urls.Count == 0) {
+                    staticLogger?.LogError($"[AI_DEBUG] No ghost URLs found for {hash}. AI tracking will be disabled.");
                     return;
                 }
-                staticLogger?.LogInfo($"[AI_DEBUG] Downloading/Parsing ghost: {url}");
-                List<GhostFrame> frames = await gtrClient.DownloadAndParseGhost(url);
-                if (frames == null) { staticLogger?.LogError("[AI_DEBUG] Ghost parsing failed (returned null)."); return; }
+
+                staticLogger?.LogInfo($"[AI_DEBUG] Downloading primary (median) ghost: {urls[0]}");
+                List<GhostFrame> frames = await gtrClient.DownloadAndParseGhost(urls[0]);
+                if (frames == null || frames.Count == 0) {
+                    staticLogger?.LogError("[AI_DEBUG] Primary ghost parsing failed.");
+                    return;
+                }
+
+                List<List<GhostFrame>> altGhosts = new List<List<GhostFrame>>();
+                for (int u = 1; u < urls.Count; u++) {
+                    try {
+                        var altFrames = await gtrClient.DownloadAndParseGhost(urls[u]);
+                        if (altFrames != null && altFrames.Count > 10) {
+                            altGhosts.Add(altFrames);
+                        }
+                    } catch { }
+                }
 
                 cachedFrames = frames;
+                cachedAltGhosts = altGhosts;
                 cachedHash = hash;
-                staticLogger?.LogInfo($"[AI_DEBUG] Successfully processed {frames.Count} points. Updating visualizer.");
+                staticLogger?.LogInfo($"[AI_DEBUG] Processed primary ghost ({frames.Count} pts) + {altGhosts.Count} alternate percentile ghosts.");
 
-                UnityMainThreadDispatcher.Instance().Enqueue(() => { 
-                    if (visualizer != null && ShowGhostPath.Value) {
-                        visualizer.UpdateLine(frames.Select(f => f.Position).ToList()); 
+                // Enqueue on Unity Main Thread to run Physics Corridor Sweep and update visualizers
+                UnityMainThreadDispatcher.Instance().Enqueue(() => {
+                    try {
+                        if (visualizer != null && ShowGhostPath.Value) {
+                            visualizer.UpdateLine(frames.Select(f => f.Position).ToList());
+                        }
+                        InitializeCheckpoints();
+                        var corridorBounds = ScanTrackCorridor(frames);
+                        PrepareGhostBinary(frames, altGhosts, corridorBounds, hash);
+                        staticLogger?.LogInfo($"[AI_DEBUG] Corridor sweep complete & ghostReady is now TRUE ({corridorBounds.Count} corridor slices).");
+                    } catch (Exception ex) {
+                        staticLogger?.LogError($"[AI_DEBUG] Error in main-thread corridor sweep: {ex.Message}");
+                        PrepareGhostBinary(frames, altGhosts, null, hash);
                     }
-                    InitializeCheckpoints();
                 });
-                PrepareGhostBinary(frames, hash);
-                staticLogger?.LogInfo("[AI_DEBUG] ghostReady is now TRUE.");
             } catch (Exception ex) {
                 staticLogger?.LogError($"[AI_DEBUG] Critical error in FetchAndProcessGhost: {ex.Message}");
             }
@@ -399,6 +444,7 @@ namespace Zeepkist.Ai
                 ghostLoaded = false;
                 lock (ghostLock) { ghostReady = false; currentGhostBinary = null; }
                 cachedFrames = null;
+                cachedAltGhosts = null;
                 Task.Run(() => FetchAndProcessGhost(cachedHash));
             } else if (visualizer != null && ShowGhostPath.Value && cachedFrames != null) {
                 visualizer.UpdateLine(cachedFrames.Select(f => f.Position).ToList());
@@ -449,9 +495,9 @@ namespace Zeepkist.Ai
                                 if (dataToSend == null) {
                                     staticLogger?.LogInfo("[AI_DEBUG] Python connected to TCP port but ghost not ready yet. Triggering fetch now...");
                                     TriggerGhostFetch();
-                                    for (int wait = 0; wait < 30; wait++) {
+                                    for (int wait = 0; wait < 40; wait++) {
                                         if (isShuttingDown) break;
-                                        await Task.Delay(200);
+                                        await Task.Delay(250);
                                         lock (ghostLock) { dataToSend = currentGhostBinary; }
                                         if (dataToSend != null) break;
                                     }
@@ -481,7 +527,7 @@ namespace Zeepkist.Ai
 
         private static bool IsAiActive()
         {
-            return EnableAi.Value && (DateTime.Now - lastInputTime).TotalSeconds <= 10.0;
+            return EnableAi.Value && (DateTime.Now - lastInputTime).TotalSeconds <= 30.0;
         }
 
         private void OnGUI()
@@ -492,7 +538,10 @@ namespace Zeepkist.Ai
             GUI.Box(new Rect(10, 10, 270, 130), "=== Zeepkist AI HUD ===");
             
             bool active = IsAiActive();
-            GUI.Label(new Rect(20, 30, 250, 20), $"Status: {(active ? "<color=green>AI ACTIVE</color>" : "<color=yellow>STANDBY / MANUAL</color>")}");
+            string statusStr = !active
+                ? "<color=yellow>STANDBY / MANUAL</color>"
+                : (isPhysicsPaused ? "<color=cyan>AI OPTIMIZING (PAUSED)</color>" : "<color=green>AI ACTIVE</color>");
+            GUI.Label(new Rect(20, 30, 250, 20), $"Status: {statusStr}");
             GUI.Label(new Rect(20, 50, 250, 20), $"Speed: {Time.timeScale:F1}x | Track: {currentLevelHash}");
             
             float displayReward = isRewardFrozen ? lastFrozenReward : (CurrentInput != null ? CurrentInput.Reward : 0f);
@@ -545,7 +594,12 @@ namespace Zeepkist.Ai
                             CurrentInput.Steering = steer;
                             CurrentInput.Brake = brake;
                             CurrentInput.ArmsUp = arms;
-                            CurrentInput.Reset = reset;
+                            // Latch reset so subsequent step packets cannot overwrite an unconsumed reset before FixedUpdate ticks
+                            if (reset)
+                            {
+                                pendingReset = true;
+                                CurrentInput.Reset = true;
+                            }
                             CurrentInput.RequestGhost = reqGhost;
                             CurrentInput.SpawnIndex = spawnIdx;
                             
@@ -568,6 +622,7 @@ namespace Zeepkist.Ai
                                 {
                                     lock (targetLock) { latestTargetPositions = data.p; }
                                     CurrentInput.TrainingTime = data.t;
+                                    isPhysicsPaused = data.pause;
                                     if (!isRewardFrozen)
                                     {
                                         CurrentInput.Reward = data.rew;
@@ -605,6 +660,7 @@ namespace Zeepkist.Ai
                 EnableAi.Value = !EnableAi.Value;
                 Logger.LogInfo($"[AI_DEBUG] AI CONTROL: {(EnableAi.Value ? "ENABLED" : "DISABLED")}");
                 if (!EnableAi.Value) {
+                    isPhysicsPaused = false;
                     Time.timeScale = 1.0f;
                 } else {
                     TriggerGhostFetch();
@@ -617,6 +673,15 @@ namespace Zeepkist.Ai
                 else if (GameSpeed.Value == 2.0f) GameSpeed.Value = 3.0f;
                 else GameSpeed.Value = 1.0f;
                 Logger.LogInfo($"[AI_DEBUG] GAME SPEED: {GameSpeed.Value}x");
+            }
+
+            if (EnableAi.Value) {
+                bool alive = (DateTime.Now - lastInputTime).TotalSeconds <= 30.0;
+                if (isPhysicsPaused && alive) {
+                    if (Time.timeScale != 0f) Time.timeScale = 0f;
+                } else {
+                    if (Time.timeScale != GameSpeed.Value) Time.timeScale = GameSpeed.Value;
+                }
             }
 
             if (latestTargetPositions != null && targetVisualizer != null) {
@@ -634,22 +699,28 @@ namespace Zeepkist.Ai
                 return;
             }
 
+            bool isDisconnected = (DateTime.Now - lastInputTime).TotalSeconds > 30.0;
+            if (isPhysicsPaused && !isDisconnected) {
+                if (Time.timeScale != 0f) Time.timeScale = 0f;
+                return;
+            }
+
             if (Time.timeScale != GameSpeed.Value) {
                 Time.timeScale = GameSpeed.Value;
             }
 
-            // Heartbeat: If Python disconnects (>10s), pause reset commands
-            bool isPaused = (DateTime.Now - lastInputTime).TotalSeconds > 10.0;
-
-            if (CurrentInput != null && CurrentInput.Reset && !isPaused) {
+            if ((pendingReset || (CurrentInput != null && CurrentInput.Reset)) && !isDisconnected) {
                 if (PlayerManager.Instance?.currentMaster != null) {
+                    pendingReset = false;
+                    if (CurrentInput != null) CurrentInput.Reset = false;
+                    playerCar = null;
+                    isRoundActive = false;
                     PlayerManager.Instance.currentMaster.RestartLevel();
-                    CurrentInput.Reset = false; playerCar = null; isRoundActive = false;
                 }
             }
 
             // Self-healing: Resolve playerCar if null or destroyed
-            if (playerCar == null || playerCar.gameObject == null) {
+            if (!pendingReset && (playerCar == null || playerCar.gameObject == null)) {
                 try {
                     if (PlayerManager.Instance?.currentMaster?.carSetups != null && PlayerManager.Instance.currentMaster.carSetups.Count > 0) {
                         var firstCc = PlayerManager.Instance.currentMaster.carSetups.First()?.cc;
@@ -666,12 +737,165 @@ namespace Zeepkist.Ai
             SendTelemetry();
         }
 
+        private static float CastObstacleDistance(Vector3 origin, Vector3 dir, Vector3 groundNormal, float maxDist, int layerMask, Transform ignoreRoot)
+        {
+            float minObstacleDist = maxDist;
+            RaycastHit[] hits = Physics.SphereCastAll(origin, 0.30f, dir, maxDist, layerMask, QueryTriggerInteraction.Ignore);
+            if (hits == null || hits.Length == 0) return maxDist;
+
+            for (int i = 0; i < hits.Length; i++) {
+                var h = hits[i];
+                if (h.distance < 0.45f) continue;
+                if (ignoreRoot != null && h.transform != null && h.transform.IsChildOf(ignoreRoot)) continue;
+
+                // Filter out smooth drivable ramps, banking, and loop transitions (normal within 35 deg of local ground normal)
+                float normalAngle = Vector3.Angle(h.normal, groundNormal);
+                if (normalAngle < 35.0f) continue;
+
+                if (h.distance < minObstacleDist) {
+                    minObstacleDist = h.distance;
+                }
+            }
+            return minObstacleDist;
+        }
+
+        private static List<float[]> ScanTrackCorridor(List<GhostFrame> frames)
+        {
+            List<float[]> bounds = new List<float[]>();
+            if (frames == null || frames.Count == 0) return bounds;
+
+            int raycastMask = ~LayerMask.GetMask("Ignore Raycast");
+            Transform ignoreRoot = playerCar != null ? playerCar.transform : null;
+
+            for (int i = 0; i < frames.Count; i += 5) {
+                Vector3 pos = frames[i].Position;
+                Quaternion rot = frames[i].Rotation;
+                int nextIdx = Mathf.Min(frames.Count - 1, i + 5);
+                Vector3 segVec = frames[nextIdx].Position - pos;
+                float segDist = Mathf.Max(2.5f, segVec.magnitude);
+                Vector3 fwd = segVec.sqrMagnitude > 0.001f ? segVec.normalized : (rot * Vector3.forward);
+                Vector3 up = rot * Vector3.up;
+
+                if (Physics.Raycast(pos + up * 1.2f, -up, out RaycastHit centerGround, 4.0f, raycastMask, QueryTriggerInteraction.Ignore)) {
+                    up = centerGround.normal;
+                }
+                Vector3 right = Vector3.Cross(up, fwd).normalized;
+                if (right.sqrMagnitude < 0.001f) right = rot * Vector3.right;
+
+                // Sweep 21 lateral offsets from -5.0m to +5.0m in 0.5m increments
+                const int numSamples = 21;
+                float[] offsets = new float[numSamples];
+                bool[] validLane = new bool[numSamples];
+                bool anyRoadDetected = false;
+                float checkAhead = Mathf.Clamp(segDist + 3.0f, 5.0f, 12.0f);
+
+                for (int s = 0; s < numSamples; s++) {
+                    float d = -5.0f + s * 0.5f;
+                    offsets[s] = d;
+                    Vector3 sampleOrigin = pos + right * d + up * 0.45f;
+
+                    bool hasRoad = false;
+                    if (Physics.Raycast(sampleOrigin + up * 1.0f, -up, out RaycastHit roadHit, 3.5f, raycastMask, QueryTriggerInteraction.Ignore)) {
+                        if (Vector3.Angle(roadHit.normal, up) < 48.0f) {
+                            hasRoad = true;
+                            anyRoadDetected = true;
+                        }
+                    }
+
+                    float obsDist = CastObstacleDistance(sampleOrigin, fwd, up, checkAhead, raycastMask, ignoreRoot);
+                    bool clearAhead = obsDist >= (checkAhead - 0.5f);
+                    validLane[s] = hasRoad && clearAhead;
+                }
+
+                if (!anyRoadDetected) {
+                    // Airborne / jump segment
+                    bounds.Add(new float[] { -3.5f, 3.5f, 0.0f });
+                    continue;
+                }
+
+                // Find best contiguous clear corridor interval [startIdx .. endIdx]
+                int bestStart = -1, bestEnd = -1;
+                float bestScore = -999f;
+                int curStart = -1;
+
+                for (int s = 0; s <= numSamples; s++) {
+                    if (s < numSamples && validLane[s]) {
+                        if (curStart < 0) curStart = s;
+                    } else {
+                        if (curStart >= 0) {
+                            int curEnd = s - 1;
+                            float leftM = offsets[curStart];
+                            float rightM = offsets[curEnd];
+                            float width = rightM - leftM;
+                            float distFromZero = (leftM <= 0f && rightM >= 0f) ? 0f : Mathf.Min(Mathf.Abs(leftM), Mathf.Abs(rightM));
+                            // Prefer wide intervals that stay close to the ghost reference line
+                            float score = width * 2.0f - distFromZero * 1.5f;
+                            if (score > bestScore) {
+                                bestScore = score;
+                                bestStart = curStart;
+                                bestEnd = curEnd;
+                            }
+                            curStart = -1;
+                        }
+                    }
+                }
+
+                if (bestStart >= 0 && bestEnd >= bestStart) {
+                    float leftBound = offsets[bestStart];
+                    float rightBound = offsets[bestEnd];
+                    float margin = Mathf.Min(0.8f, (rightBound - leftBound) * 0.35f);
+                    float safeLeft = leftBound + margin;
+                    float safeRight = rightBound - margin;
+                    float safeOffset = Mathf.Clamp(0.0f, safeLeft, safeRight);
+                    bounds.Add(new float[] {
+                        (float)Math.Round(leftBound, 2),
+                        (float)Math.Round(rightBound, 2),
+                        (float)Math.Round(safeOffset, 2)
+                    });
+                } else {
+                    bounds.Add(new float[] { -2.5f, 2.5f, 0.0f });
+                }
+            }
+            return bounds;
+        }
+
         private void SendTelemetry()
         {
             try {
                 using (MemoryStream ms = new MemoryStream())
                 using (BinaryWriter writer = new BinaryWriter(ms)) {
-                    if (playerCar != null && playerCar.gameObject != null && playerCar.rb != null && (CurrentInput == null || !CurrentInput.Reset)) {
+                    if (playerCar != null && playerCar.gameObject != null && playerCar.rb != null && !pendingReset && (CurrentInput == null || !CurrentInput.Reset)) {
+                        // Check FINISH first so crossing the finish line is NEVER misclassified as a crash!
+                        bool hasFinished = (lastResetReason == "Finished")
+                            || (PlayerManager.Instance?.currentMaster != null && PlayerManager.Instance.currentMaster.HasSomeoneFinished());
+
+                        if (hasFinished) {
+                            staticLogger?.LogInfo("[AI_DEBUG] RACE FINISHED! Crossed finish line cleanly.");
+                            playerCar = null;
+                            isRoundActive = false;
+                            isRewardFrozen = true;
+                            lastFrozenReward = CurrentInput != null ? CurrentInput.Reward : 0f;
+                            lastResetReason = "Finished";
+                        } else {
+                            // Direct physics-tick check for driver death OR ANY broken/missing wheel
+                            bool isDead = playerCar.GetDead() || (playerCar.damageDuge != null && playerCar.damageDuge.isdead);
+                            bool anyWheelDead = playerCar.GetAmountOfWheels() < 4
+                                || (playerCar.damageWheels != null && playerCar.damageWheels.Any(w => w != null && (w.isdead || w.GetDead())));
+
+                            if (isDead || anyWheelDead) {
+                                string deathReason = isDead
+                                    ? ("Crashed: " + (string.IsNullOrEmpty(playerCar.damageDuge?.currentDeathReason) ? "Dead" : playerCar.damageDuge.currentDeathReason))
+                                    : "Wheel Broken";
+                                staticLogger?.LogInfo($"[AI_DEBUG] Immediate termination triggered: {deathReason}");
+                                playerCar = null;
+                                isRoundActive = false;
+                                isRewardFrozen = true;
+                                lastFrozenReward = CurrentInput != null ? CurrentInput.Reward : 0f;
+                                lastResetReason = deathReason;
+                            }
+                        }
+                    }
+                    if (playerCar != null && playerCar.gameObject != null && playerCar.rb != null && !pendingReset && (CurrentInput == null || !CurrentInput.Reset)) {
                         var transform = playerCar.transform;
                         
                         bool isSlipping = false;
@@ -688,10 +912,12 @@ namespace Zeepkist.Ai
                             }
                         }
 
-                        // Ground Normal Sensor
-                        Vector3 groundNormal = Vector3.up;
-                        if (Physics.Raycast(transform.position + Vector3.up * 0.5f, Vector3.down, out RaycastHit groundHit, 3.0f)) {
+                        // Ground Normal Sensor (aligned to car down so loops and steep banking work accurately)
+                        Vector3 groundNormal = transform.up;
+                        if (Physics.Raycast(transform.position + transform.up * 0.5f, -transform.up, out RaycastHit groundHit, 3.5f)) {
                             groundNormal = groundHit.normal;
+                        } else if (Physics.Raycast(transform.position + Vector3.up * 0.5f, Vector3.down, out RaycastHit worldGroundHit, 3.5f)) {
+                            groundNormal = worldGroundHit.normal;
                         }
 
                         // Checkpoint Direction and Relative Position
@@ -737,39 +963,39 @@ namespace Zeepkist.Ai
 
                         writer.Write(currentLevelHash); writer.Write(lastResetReason);
 
-                        // --- TRACK-SPLINE ALIGNED LIDAR SENSORS (Always points down the driving line) ---
-                        Vector3 trackSplineForward = transform.forward;
-                        if (cachedFrames != null && cachedFrames.Count > 1) {
+                        // --- 9-BEAM 25m SURFACE-NORMAL FILTERED SPHERECAST ARRAY ---
+                        // Blends car velocity heading with spline tangent so obstacle rays see where the car is actually heading
+                        Vector3 referenceForward = transform.forward;
+                        if (playerCar.rb.velocity.sqrMagnitude > 4.0f) {
+                            referenceForward = playerCar.rb.velocity.normalized;
+                        } else if (cachedFrames != null && cachedFrames.Count > 1) {
                             int closestIdx = GetClosestGhostFrameIndex(transform.position);
                             int targetIdx = Mathf.Min(cachedFrames.Count - 1, closestIdx + 4);
                             if (targetIdx != closestIdx) {
                                 Vector3 splineTan = (cachedFrames[targetIdx].Position - cachedFrames[closestIdx].Position).normalized;
-                                if (splineTan.sqrMagnitude > 0.001f) trackSplineForward = splineTan;
+                                if (splineTan.sqrMagnitude > 0.001f) referenceForward = splineTan;
                             }
                         }
 
-                        Vector3 fwdOnGround = Vector3.ProjectOnPlane(trackSplineForward, groundNormal).normalized;
-                        if (fwdOnGround.sqrMagnitude < 0.001f) fwdOnGround = trackSplineForward;
-                        Vector3 lidarOrigin = transform.position + groundNormal * 0.35f;
+                        Vector3 fwdOnGround = Vector3.ProjectOnPlane(referenceForward, groundNormal).normalized;
+                        if (fwdOnGround.sqrMagnitude < 0.001f) fwdOnGround = transform.forward;
+                        Vector3 lidarOrigin = transform.position + groundNormal * 0.45f;
 
-                        // Compact beam angles (-16 to +16 deg) spanning 4.4m corridor at 8m max distance
-                        float[] lidarAngles = new float[] { -16f, -8f, 0f, 8f, 16f };
-                        Vector3[] lidarDirs = new Vector3[5];
-                        float[] lidarDists = new float[5];
-                        const float LidarMaxDist = 8.0f;
+                        // 9 beams spanning -32 to +32 deg up to 25.0m ahead
+                        float[] lidarAngles = new float[] { -32f, -20f, -12f, -5f, 0f, 5f, 12f, 20f, 32f };
+                        Vector3[] lidarDirs = new Vector3[9];
+                        float[] lidarDists = new float[9];
+                        const float LidarMaxDist = 25.0f;
                         int raycastMask = ~LayerMask.GetMask("Ignore Raycast");
 
-                        for (int r = 0; r < 5; r++) {
+                        for (int r = 0; r < 9; r++) {
                             Quaternion rot = Quaternion.AngleAxis(lidarAngles[r], groundNormal);
                             Vector3 dir = rot * fwdOnGround;
                             lidarDirs[r] = dir;
-                            if (Physics.Raycast(lidarOrigin, dir, out RaycastHit hit, LidarMaxDist, raycastMask, QueryTriggerInteraction.Ignore)) {
-                                lidarDists[r] = hit.distance;
-                            } else {
-                                lidarDists[r] = LidarMaxDist;
-                            }
+                            lidarDists[r] = CastObstacleDistance(lidarOrigin, dir, groundNormal, LidarMaxDist, raycastMask, transform);
                             writer.Write(lidarDists[r]);
                         }
+                        writer.Write(spawnCount);
 
                         if (lidarVisualizer != null) {
                             lidarVisualizer.UpdateBeams(lidarOrigin, lidarDirs, lidarDists, LidarMaxDist);
@@ -791,9 +1017,10 @@ namespace Zeepkist.Ai
                         writer.Write(0f); writer.Write(0f); writer.Write(1f); // CP Forward
                         writer.Write(0f); writer.Write(0f); writer.Write(0f); // CP Rel Pos
                         writer.Write(currentLevelHash); writer.Write(lastResetReason);
-                        for (int r = 0; r < 5; r++) {
-                            writer.Write(8.0f);
+                        for (int r = 0; r < 9; r++) {
+                            writer.Write(25.0f);
                         }
+                        writer.Write(spawnCount);
                     }
                     byte[] bytes = ms.ToArray();
                     try { telemetryClient.Send(bytes, bytes.Length, telemetryEndPoint); } catch { }
@@ -892,21 +1119,54 @@ namespace Zeepkist.Ai
             } catch { }
         }
 
-        public static void PrepareGhostBinary(List<GhostFrame> frames, string levelHash)
+        private static List<object> SerializeGhostFrames(List<GhostFrame> frames, List<float[]> corridorBounds = null)
         {
-            // Send every 5th frame for precision in loops
             List<object> data_frames = new List<object>();
+            int k = 0;
             for (int i = 0; i < frames.Count; i += 5) {
+                float lc = -3.0f, rc = 3.0f, so = 0.0f;
+                if (corridorBounds != null && k < corridorBounds.Count && corridorBounds[k] != null && corridorBounds[k].Length >= 3) {
+                    lc = corridorBounds[k][0];
+                    rc = corridorBounds[k][1];
+                    so = corridorBounds[k][2];
+                }
                 data_frames.Add(new {
+                    t = (float)Math.Round(frames[i].Time, 3),
                     p = new float[] { frames[i].Position.x, frames[i].Position.y, frames[i].Position.z },
                     r = new float[] { frames[i].Rotation.x, frames[i].Rotation.y, frames[i].Rotation.z, frames[i].Rotation.w },
                     s = frames[i].Speed,
                     a = frames[i].ArmsUp,
-                    b = frames[i].Braking
+                    b = frames[i].Braking,
+                    lc = lc,
+                    rc = rc,
+                    so = so
                 });
+                k++;
+            }
+            return data_frames;
+        }
+
+        public static void PrepareGhostBinary(List<GhostFrame> frames, List<List<GhostFrame>> altGhosts, List<float[]> corridorBounds, string levelHash)
+        {
+            var data_frames = SerializeGhostFrames(frames, corridorBounds);
+            var alt_ghost_list = new List<object>();
+            if (altGhosts != null) {
+                foreach (var ag in altGhosts) {
+                    if (ag != null && ag.Count > 0) {
+                        alt_ghost_list.Add(SerializeGhostFrames(ag, null));
+                    }
+                }
             }
 
-            var data = new { LevelHash = levelHash, FrameCount = data_frames.Count, Frames = data_frames };
+            float authorTime = 0f;
+            try { authorTime = LevelApi.CurrentLevel != null ? LevelApi.CurrentLevel.TimeAuthor : 0f; } catch { }
+            var data = new {
+                LevelHash = levelHash,
+                AuthorTime = authorTime,
+                FrameCount = data_frames.Count,
+                Frames = data_frames,
+                AltGhosts = alt_ghost_list
+            };
             byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(data));
             lock (ghostLock) { currentGhostBinary = bytes; ghostReady = true; }
         }
@@ -1026,7 +1286,7 @@ namespace Zeepkist.Ai
         }
     }
 
-    public class JsonInputData { public float[][] p; public float t; public float rew; }
+    public class JsonInputData { public float[][] p; public float t; public float rew; public bool pause; }
 
     public class UnityMainThreadDispatcher : MonoBehaviour {
         private static readonly Queue<Action> _executionQueue = new Queue<Action>();
@@ -1122,8 +1382,8 @@ namespace Zeepkist.Ai
         private static readonly Color ClearColor = new Color(0.1f, 1f, 0.4f, 0.45f); // Transparent Green on clear road
 
         private void Awake() {
-            lines = new LineRenderer[5];
-            for (int i = 0; i < 5; i++) {
+            lines = new LineRenderer[9];
+            for (int i = 0; i < 9; i++) {
                 GameObject child = new GameObject($"LidarBeam_{i}");
                 child.transform.SetParent(this.transform);
                 LineRenderer lr = child.AddComponent<LineRenderer>();

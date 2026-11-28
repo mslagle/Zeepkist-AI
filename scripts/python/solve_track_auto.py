@@ -1,0 +1,256 @@
+import argparse
+import json
+import os
+import sys
+import time
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from stable_baselines3 import PPO
+from zeep_env import ZeepkistEnv
+from beat_author import (
+    MODEL_PATH,
+    eval_pure_nn,
+    finetune_bc,
+    get_finishes,
+    teacher_action,
+    teacher_short_horizon,
+)
+from run_abc_campaign import launch_track, load_results, parse_finish_time, save_results
+
+
+def compute_patched_action(env, obs, cfg, patches):
+    """Computes teacher action with optional waypoint-local patches [(w0, w1, ptype, val), ...]."""
+    wp = env.last_ghost_index
+    lat_bias = 0.0
+    force_arms = False
+    force_brake = False
+    steer_cap = 1.0
+
+    for (w0, w1, ptype, val) in patches:
+        if w0 <= wp <= w1:
+            if ptype == "lat":
+                lat_bias += val
+            elif ptype == "arms":
+                force_arms = True
+            elif ptype == "brake":
+                force_brake = True
+            elif ptype == "cap":
+                steer_cap = min(steer_cap, val)
+
+    # Apply lateral bias to obs copy cleanly (obs[7]=rel_x, obs[23]=lh1_x, obs[26]=lh2_x)
+    if abs(lat_bias) > 1e-4:
+        obs_mod = obs.copy()
+        obs_mod[7] += lat_bias
+        obs_mod[23] += lat_bias
+        obs_mod[26] += lat_bias
+    else:
+        obs_mod = obs
+
+    if cfg.get("short_horizon", False):
+        act = teacher_short_horizon(
+            env, obs_mod,
+            lead_wps=cfg.get("lead_wps", 4),
+            k_a=cfg.get("gain", 3.4),
+            k_h=cfg.get("kh", 1.2),
+            k_x=cfg.get("rx_gain", 0.40),
+            k_d=cfg.get("kd", 0.14),
+            use_ghost_ab=cfg.get("use_ghost_ab", True),
+            match_speed=cfg.get("match_speed", False),
+        )
+        # Re-apply lat_bias directly on steering for short_horizon since it reads env.ghost_frames
+        if abs(lat_bias) > 1e-4 and obs[54] >= 0.5:
+            act[0] = float(np.clip(act[0] + lat_bias * 0.32, -1.0, 1.0))
+    else:
+        act = teacher_action(
+            obs_mod,
+            a1_w=cfg.get("a1_w", 0.65),
+            gain=cfg.get("gain", 2.2),
+            rx_gain=cfg.get("rx_gain", 0.28),
+            kd=cfg.get("kd", 0.16),
+            kh=cfg.get("kh", 1.6),
+            use_lidar=cfg.get("use_lidar", False),
+            use_ghost_ab=cfg.get("use_ghost_ab", True),
+            match_speed=cfg.get("match_speed", False),
+        )
+
+    if steer_cap < 0.99:
+        act[0] = float(np.clip(act[0], -steer_cap, steer_cap))
+    if force_arms and obs[54] >= 0.5:
+        act[2] = 1.0
+    if force_brake and obs[54] >= 0.5:
+        act[1] = 1.0
+        act[2] = 1.0
+    return act
+
+
+def run_patched_teacher(env, cfg, patches, max_steps=12000, verbose=False):
+    obs, info = env.reset()
+    n_wps = len(env.ghost_frames) if env.ghost_frames else 1
+    n_before = len(get_finishes())
+    t0 = time.time()
+    obs_list, act_list = [], []
+    max_wp = 0
+    for step in range(max_steps):
+        act = compute_patched_action(env, obs, cfg, patches)
+        obs_list.append(obs.copy())
+        act_list.append(act.copy())
+        obs, rew, term, trunc, info = env.step(act)
+        wp = env.last_ghost_index
+        if wp > max_wp:
+            max_wp = wp
+        if term or trunc:
+            time.sleep(1.5)
+            fins = get_finishes()
+            new_fin = fins[n_before:] if len(fins) > n_before else []
+            reason = info.get("termination_reason")
+            t_fin = parse_finish_time(new_fin) if reason == "Finished" else None
+            beat = any("BeatAuthor=True" in l for l in new_fin)
+            ok = (reason == "Finished" or wp >= n_wps - 5)
+            if verbose:
+                print(f"  [RUN] Reason={reason} wp={wp}/{n_wps} (max={max_wp}) t={t_fin} beat={beat} wall={time.time()-t0:.1f}s", flush=True)
+            return ok, beat, max_wp, n_wps, t_fin, reason, obs_list, act_list
+    return False, False, max_wp, n_wps, None, "MaxSteps", obs_list, act_list
+
+
+def solve_single_track(uid):
+    author_time = launch_track(uid)
+    os.environ["ZEEP_GHOST_CHOICE"] = "auto"
+    env = ZeepkistEnv(instance_id=0)
+    model = PPO.load(MODEL_PATH, device="cpu")
+
+    try:
+        # 1. Zero-shot pure NN check
+        beat, reason, wp, n_wps, _, _, fins = eval_pure_nn(env, model, label=f"{uid} INIT", verbose=False)
+        if beat:
+            return {"status": "BEATEN", "time": parse_finish_time(fins), "author": author_time, "method": "zero_shot_nn"}
+
+        # 2. Scan (ghost_choice, teacher_cfg) to find either an instant Author-beating finish OR furthest-progress baseline
+        ghost_choices = ["auto", "alt0", "primary", "alt3"]
+        cfgs = [
+            {"short_horizon": False, "a1_w": 0.65, "gain": 2.2, "kh": 1.6, "rx_gain": 0.28, "kd": 0.16, "use_ghost_ab": False, "match_speed": False},
+            {"short_horizon": True,  "lead_wps": 4, "gain": 3.4, "kh": 1.2, "rx_gain": 0.40, "kd": 0.14, "use_ghost_ab": True,  "match_speed": False},
+            {"short_horizon": True,  "lead_wps": 4, "gain": 3.4, "kh": 1.2, "rx_gain": 0.40, "kd": 0.14, "use_ghost_ab": False, "match_speed": True},
+        ]
+
+        best = None  # (score, g_choice, cfg, patches, ok, beat, obs_list, act_list, max_wp, n_wps, t_fin)
+        for g_choice in ghost_choices:
+            os.environ["ZEEP_GHOST_CHOICE"] = g_choice
+            env.ghost_frames = None
+            for ci, cfg in enumerate(cfgs):
+                ok, t_beat, max_wp, n_wps, t_fin, reason, obs_l, act_l = run_patched_teacher(env, cfg, [], verbose=True)
+                prog = max_wp / max(1, n_wps)
+                if ok and t_beat:
+                    score = 2000.0 - (t_fin or 999.0)
+                elif ok and t_fin is not None:
+                    score = 500.0 - t_fin
+                elif ok:
+                    score = 100.0
+                else:
+                    score = prog * 10.0
+                if best is None or score > best[0]:
+                    best = (score, g_choice, cfg, [], ok, t_beat, obs_l, act_l, max_wp, n_wps, t_fin)
+                if ok and t_beat:
+                    print(f"[INSTANT WIN] {uid} teacher beat Author on {g_choice} cfg#{ci} ({t_fin}s vs {author_time:.3f}s)!", flush=True)
+                    break
+            if best and best[4] and best[5]:
+                break
+
+        # 3. If best baseline didn't finish yet, run iterative crash-spot patching!
+        _, best_g, best_cfg, patches, ok, t_beat, obs_l, act_l, cur_wp, n_wps, t_fin = best
+        os.environ["ZEEP_GHOST_CHOICE"] = best_g
+        env.ghost_frames = None
+
+        patch_iters = 0
+        while not ok and patch_iters < 6:
+            patch_iters += 1
+            c_wp = cur_wp
+            print(f"[PATCH ITER {patch_iters}] {uid} ({best_g}) stuck at wp={c_wp}/{n_wps}. Trying local patches...", flush=True)
+            candidates = [
+                (max(0, c_wp - 35), min(n_wps - 1, c_wp + 5), "lat", -1.6),
+                (max(0, c_wp - 35), min(n_wps - 1, c_wp + 5), "lat", +1.6),
+                (max(0, c_wp - 35), min(n_wps - 1, c_wp + 5), "lat", -2.8),
+                (max(0, c_wp - 35), min(n_wps - 1, c_wp + 5), "lat", +2.8),
+                (max(0, c_wp - 35), max(0, c_wp - 8), "arms", 1.0),
+                (max(0, c_wp - 35), max(0, c_wp - 8), "brake", 1.0),
+                (max(0, c_wp - 30), min(n_wps - 1, c_wp + 5), "cap", 0.35),
+            ]
+            improved = False
+            best_cand = None
+            for cand in candidates:
+                trial_patches = patches + [cand]
+                c_ok, c_beat, c_max_wp, _, c_tfin, c_reason, c_obs, c_act = run_patched_teacher(env, best_cfg, trial_patches, verbose=False)
+                print(f"    patch {cand[2]}={cand[3]} [{cand[0]}..{cand[1]}] -> wp={c_max_wp}/{n_wps} ok={c_ok} beat={c_beat} t={c_tfin} ({c_reason})", flush=True)
+                if c_ok or c_max_wp > cur_wp + 20:
+                    if best_cand is None or (c_ok and c_beat) or (c_ok and not best_cand[0]) or (c_max_wp > best_cand[2] and not best_cand[0]):
+                        best_cand = (c_ok, c_beat, c_max_wp, c_tfin, c_obs, c_act, trial_patches)
+                    if c_ok and c_beat:
+                        break
+            if best_cand is not None:
+                ok, t_beat, cur_wp, t_fin, obs_l, act_l, patches = best_cand
+                improved = True
+                print(f"  [PATCH ACCEPTED] {uid} advanced to wp={cur_wp}/{n_wps} (ok={ok}, beat={t_beat}, t={t_fin})", flush=True)
+            if not improved:
+                print(f"  [PATCH STOP] No local patch advanced past wp={c_wp}/{n_wps}.", flush=True)
+                break
+
+        if not ok or len(obs_l) < 50:
+            return {"status": "NEEDS_TUNING", "time": None, "author": author_time, "reason": f"stuck_wp_{cur_wp}_{n_wps}"}
+
+        # Trim final 5 frames
+        if len(obs_l) > 20:
+            obs_l = obs_l[:-5]
+            act_l = act_l[:-5]
+
+        # 4. Cosine-BC fine-tuning + clean refinement rounds + pure deterministic NN verification!
+        finetune_bc(env, model, obs_l, act_l, epochs=220, lr=5e-4, augment=True)
+
+        last_time = None
+        last_reason = None
+        for r in range(3):
+            beat, reason, wp, n_wps, nn_obs, nn_wps, fins = eval_pure_nn(env, model, label=f"{uid} VERIFY R{r}", verbose=False)
+            last_reason = reason
+            v_fin = parse_finish_time(fins)
+            if v_fin is not None and reason == "Finished":
+                last_time = v_fin
+            if beat:
+                return {"status": "BEATEN", "time": v_fin, "author": author_time, "method": f"patched_r{r}_{best_g}_p{len(patches)}"}
+            if r < 2:
+                # Tighter pure-trajectory refinement (no corrupted mismatched-controller relabeling)
+                finetune_bc(env, model, obs_l, act_l, epochs=160, lr=2.5e-4, augment=False)
+
+        return {"status": "NEEDS_TUNING", "time": last_time, "author": author_time, "reason": last_reason}
+    finally:
+        os.environ["ZEEP_GHOST_CHOICE"] = "auto"
+        env.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("tracks", nargs="+")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+
+    results = load_results()
+    for uid in args.tracks:
+        if not args.force and results.get(uid, {}).get("status") == "BEATEN":
+            print(f"[SKIP] {uid} already BEATEN ({results[uid]['time']:.3f}s vs {results[uid]['author']:.3f}s)", flush=True)
+            continue
+        print(f"\n==================== AUTO-SOLVE {uid} ====================", flush=True)
+        try:
+            res = solve_single_track(uid)
+        except Exception as e:
+            print(f"[ERROR] {uid}: {e}", flush=True)
+            res = {"status": "ERROR", "error": str(e)}
+        results[uid] = res
+        save_results(results)
+        print(f"[RESULT] {uid} -> {res}", flush=True)
+
+    print("\n================ AUTO-SOLVE SUMMARY ================", flush=True)
+    for uid in args.tracks:
+        r = results.get(uid, {})
+        print(f"  {uid:5s}: {r.get('status', 'UNKNOWN'):12s} | time={r.get('time')} | author={r.get('author')} | {r.get('method', r.get('reason', ''))}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

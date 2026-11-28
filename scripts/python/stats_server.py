@@ -3,12 +3,15 @@ import re
 import sys
 import json
 import time
+import threading
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8080
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILEPATH = os.path.join(SCRIPT_DIR, "zeepkist_training.log")
+_PARSE_CACHE_LOCK = threading.Lock()
+_PARSE_CACHE = {"key": None, "data": None}
 
 def get_log_file():
     candidates = [
@@ -60,151 +63,218 @@ def parse_logs(log_filepath=None):
             "recent_resets": [],
             "total_training_time": total_training_time
         }
-        
-    reset_pattern = re.compile(r"\[RESET\] Reason: (.+?) \| Ep Reward: ([-+]?\d*\.?\d+(?:e[-+]?\d+)?)")
-    status_pattern = re.compile(r"\[STATUS\] Time: (\d+)s")
-    
+
     try:
-        with open(log_filepath, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
+        log_stat = os.stat(log_filepath)
+        time_mtime = os.path.getmtime(time_filepath) if os.path.exists(time_filepath) else 0.0
+        cache_key = (log_filepath, log_stat.st_mtime_ns, log_stat.st_size, time_mtime)
+        with _PARSE_CACHE_LOCK:
+            if _PARSE_CACHE["key"] == cache_key and _PARSE_CACHE["data"] is not None:
+                return _PARSE_CACHE["data"]
+    except OSError:
+        cache_key = None
+
+    reset_pattern = re.compile(r"\[RESET\] Reason: (.+?) \| (?:Ep|Final) Reward: ([-+]?\d*\.?\d+(?:e[-+]?\d+)?)")
+    status_pattern = re.compile(r"\[STATUS\] Time: (\d+)s")
+    update_pattern = re.compile(r"BRAIN UPDATE #(\d+)")
+
+    try:
+        with open(log_filepath, "rb") as fb:
+            raw = fb.read()
+
+        # Scope to the most recent training session so older runs with larger
+        # total_timesteps cannot overshadow the active session.
+        session_idx = raw.rfind(b"Training Session Started")
+        if session_idx != -1:
+            text = raw[session_idx:].decode("utf-8", errors="ignore")
+        else:
+            text = raw.decode("utf-8", errors="ignore")
+
+        last_reset_line = None
+        last_seen_update = 0
+
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+
+            # Track PPO update count if logged outside SB3's table
+            upd_match = update_pattern.search(line)
+            if upd_match:
+                try:
+                    last_seen_update = max(last_seen_update, int(upd_match.group(1)))
+                except ValueError:
+                    pass
+                continue
+
+            # Check for status lines (periodic updates)
+            status_match = status_pattern.search(line)
+            if status_match:
+                try:
+                    total_training_time = float(status_match.group(1))
+                except ValueError:
+                    pass
+                continue
+
+            # Check for resets (deduplicate immediate duplicate lines caused by stdout + file log)
+            reset_match = reset_pattern.search(line)
+            if reset_match:
+                if line == last_reset_line:
+                    last_reset_line = None
                     continue
-                
-                # Check for status lines (periodic updates)
-                status_match = status_pattern.search(line)
-                if status_match:
-                    try:
-                        total_training_time = float(status_match.group(1))
-                    except ValueError:
-                        pass
-                    continue
-                
-                # Check for resets
-                reset_match = reset_pattern.search(line)
-                if reset_match:
-                    reason = reset_match.group(1)
-                    try:
-                        reward = float(reset_match.group(2))
-                    except ValueError:
-                        reward = 0.0
-                    
-                    reason_lower = reason.lower()
-                    category = "other"
-                    if "crash" in reason_lower or "wheel" in reason_lower:
-                        category = "crashed"
-                        reset_counts["crashed"] += 1
-                    elif "stuck" in reason_lower:
-                        category = "stuck"
-                        reset_counts["stuck"] += 1
-                    elif "finish" in reason_lower:
-                        category = "finished"
-                        reset_counts["finished"] += 1
-                    
-                    reset_counts["total"] += 1
-                    recent_resets.append({
-                        "reason": reason,
-                        "reward": reward,
-                        "category": category
-                    })
-                    continue
-                
-                # Check for table boundaries or start of a block
-                is_boundary = (all(c == '-' for c in line) and len(line) > 5) or (all(c == '=' for c in line) and len(line) > 5)
-                
-                if is_boundary:
-                    if current_entry and "total_timesteps" in current_entry:
-                        history.append(current_entry)
-                        current_entry = {}
-                    continue
-                    
-                if line.startswith("|") and line.endswith("|"):
-                    parts = [p.strip() for p in line.split("|") if p.strip()]
-                    if len(parts) == 2:
-                        key = parts[0]
-                        val = parts[1]
-                        if key.endswith("/") or not val:
-                            continue
-                        current_entry[key] = val
-                else:
-                    if current_entry and "total_timesteps" in current_entry:
-                        history.append(current_entry)
-                        current_entry = {}
-                        
-            if current_entry and "total_timesteps" in current_entry:
-                history.append(current_entry)
+                last_reset_line = line
+
+                reason = reset_match.group(1)
+                try:
+                    reward = float(reset_match.group(2))
+                except ValueError:
+                    reward = 0.0
+
+                reason_lower = reason.lower()
+                category = "other"
+                if "crash" in reason_lower or "wheel" in reason_lower:
+                    category = "crashed"
+                    reset_counts["crashed"] += 1
+                elif "stuck" in reason_lower:
+                    category = "stuck"
+                    reset_counts["stuck"] += 1
+                elif "finish" in reason_lower:
+                    category = "finished"
+                    reset_counts["finished"] += 1
+
+                reset_counts["total"] += 1
+                recent_resets.append({
+                    "reason": reason,
+                    "reward": reward,
+                    "category": category
+                })
+                continue
+            else:
+                last_reset_line = None
+
+            # Check for table boundaries or start of a block
+            is_boundary = (all(c == '-' for c in line) and len(line) > 5) or (all(c == '=' for c in line) and len(line) > 5)
+
+            if is_boundary:
+                if current_entry and "total_timesteps" in current_entry:
+                    if "iterations" not in current_entry and last_seen_update > 0:
+                        current_entry["iterations"] = str(last_seen_update)
+                    history.append(current_entry)
+                    current_entry = {}
+                continue
+
+            if line.startswith("|") and line.endswith("|"):
+                parts = [p.strip() for p in line.split("|") if p.strip()]
+                if len(parts) == 2:
+                    key = parts[0]
+                    val = parts[1]
+                    if key.endswith("/") or not val:
+                        continue
+                    current_entry[key] = val
+            else:
+                if current_entry and "total_timesteps" in current_entry:
+                    if "iterations" not in current_entry and last_seen_update > 0:
+                        current_entry["iterations"] = str(last_seen_update)
+                    history.append(current_entry)
+                    current_entry = {}
+
+        if current_entry and "total_timesteps" in current_entry:
+            if "iterations" not in current_entry and last_seen_update > 0:
+                current_entry["iterations"] = str(last_seen_update)
+            history.append(current_entry)
     except Exception as e:
         print(f"Error reading log file: {e}")
-            
+
+    # Carry forward diagnostic metrics from PPO update blocks so intermediate
+    # TelemetryDashboardCallback blocks don't reset them back to 0.
+    last_diag = {
+        "iteration": 0,
+        "approx_kl": 0.0,
+        "entropy_loss": 0.0,
+        "explained_variance": 0.0,
+        "learning_rate": 0.0,
+        "loss": 0.0,
+        "value_loss": 0.0,
+    }
+
     processed_history = []
     for entry in history:
         try:
-            it = int(entry.get("iterations", entry.get("episodes", 0)))
+            if "iterations" in entry or "episodes" in entry:
+                last_diag["iteration"] = int(entry.get("iterations", entry.get("episodes", last_diag["iteration"])))
+
             rew = float(entry.get("ep_rew_mean", 0.0))
             length = float(entry.get("ep_len_mean", 0.0))
             fps = float(entry.get("fps", 0.0))
             timesteps = int(entry.get("total_timesteps", 0))
             elapsed = int(entry.get("time_elapsed", 0))
-            
-            # Additional diagnostic metrics (PPO or SAC)
-            try: approx_kl = float(entry.get("approx_kl", 0.0))
-            except: approx_kl = 0.0
-            
-            # entropy_loss (PPO) or ent_coef (SAC)
-            try: 
-                entropy_loss = float(entry.get("entropy_loss", entry.get("ent_coef", 0.0)))
-            except: 
-                entropy_loss = 0.0
-                
-            try: explained_variance = float(entry.get("explained_variance", 0.0))
-            except: explained_variance = 0.0
-            
-            try: lr = float(entry.get("learning_rate", 0.0))
-            except: lr = 0.0
-            
-            # loss (PPO) or actor_loss (SAC)
-            try: 
-                loss = float(entry.get("loss", entry.get("actor_loss", 0.0)))
-            except: 
-                loss = 0.0
-                
-            # value_loss (PPO) or critic_loss (SAC)
-            try: 
-                val_loss = float(entry.get("value_loss", entry.get("critic_loss", 0.0)))
-            except: 
-                val_loss = 0.0
-            
+
+            if "approx_kl" in entry:
+                try: last_diag["approx_kl"] = float(entry["approx_kl"])
+                except ValueError: pass
+            if "entropy_loss" in entry or "ent_coef" in entry:
+                try: last_diag["entropy_loss"] = float(entry.get("entropy_loss", entry.get("ent_coef")))
+                except (ValueError, TypeError): pass
+            if "explained_variance" in entry:
+                try: last_diag["explained_variance"] = float(entry["explained_variance"])
+                except ValueError: pass
+            if "learning_rate" in entry:
+                try: last_diag["learning_rate"] = float(entry["learning_rate"])
+                except ValueError: pass
+            if "loss" in entry or "actor_loss" in entry:
+                try: last_diag["loss"] = float(entry.get("loss", entry.get("actor_loss")))
+                except (ValueError, TypeError): pass
+            if "value_loss" in entry or "critic_loss" in entry:
+                try: last_diag["value_loss"] = float(entry.get("value_loss", entry.get("critic_loss")))
+                except (ValueError, TypeError): pass
+
             processed_history.append({
-                "iteration": it,
+                "iteration": last_diag["iteration"],
                 "ep_rew_mean": rew,
                 "ep_len_mean": length,
                 "fps": fps,
                 "total_timesteps": timesteps,
                 "time_elapsed": elapsed,
-                "approx_kl": approx_kl,
-                "entropy_loss": entropy_loss,
-                "explained_variance": explained_variance,
-                "learning_rate": lr,
-                "loss": loss,
-                "value_loss": val_loss
+                "approx_kl": last_diag["approx_kl"],
+                "entropy_loss": last_diag["entropy_loss"],
+                "explained_variance": last_diag["explained_variance"],
+                "learning_rate": last_diag["learning_rate"],
+                "loss": last_diag["loss"],
+                "value_loss": last_diag["value_loss"]
             })
         except (ValueError, TypeError):
             pass
-            
-    # De-duplicate entries by total_timesteps, taking the latest one
+
+    # De-duplicate entries by total_timesteps while preserving chronological order
     unique_history = {}
     for entry in processed_history:
         unique_history[entry["total_timesteps"]] = entry
-        
-    sorted_history = sorted(unique_history.values(), key=lambda x: x["total_timesteps"])
+
+    ordered_history = list(unique_history.values())
+
+    # Downsample chart history if very long, always keeping the latest point
+    max_points = 400
+    if len(ordered_history) > max_points:
+        step = len(ordered_history) / max_points
+        sampled = [ordered_history[int(i * step)] for i in range(max_points - 1)]
+        sampled.append(ordered_history[-1])
+        ordered_history = sampled
+
     formatted_recent_resets = list(reversed(recent_resets[-10:]))
-    
-    return {
-        "history": sorted_history,
+
+    result = {
+        "history": ordered_history,
         "reset_stats": reset_counts,
         "recent_resets": formatted_recent_resets,
         "total_training_time": total_training_time
     }
+
+    if cache_key is not None:
+        with _PARSE_CACHE_LOCK:
+            _PARSE_CACHE["key"] = cache_key
+            _PARSE_CACHE["data"] = result
+
+    return result
 
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -964,7 +1034,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
     <script>
         let chart = null;
-        let lastIteration = -1;
+        let lastChartKey = '';
         let lastRewardValue = null;
         let isStreamMode = false;
         let activeLayout = 'default';
@@ -1095,7 +1165,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         function pollData() {
-            fetch('/data')
+            fetch('/data', { cache: 'no-store' })
                 .then(res => res.json())
                 .then(data => {
                     updateStatus(data.active);
@@ -1119,7 +1189,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     animateValue('rewardMean', latest.ep_rew_mean.toFixed(2));
                     animateValue('epLength', latest.ep_len_mean.toFixed(0));
                     animateValue('totalTimesteps', formatNumber(latest.total_timesteps));
-                    animateValue('totalTimestepsRate', `${latest.total_timesteps > 0 ? (latest.total_timesteps / latest.time_elapsed).toFixed(1) : 0} steps/sec`);
+                    animateValue('totalTimestepsRate', `${latest.time_elapsed > 0 ? (latest.total_timesteps / latest.time_elapsed).toFixed(1) : 0} steps/sec`);
                     animateValue('iterations', latest.iteration.toString());
                     animateValue('fpsRate', `${latest.fps.toFixed(0)} Hz`);
                     
@@ -1148,11 +1218,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     syncDiagnosticsOverlay(latest);
 
                     // Update Chart
-                    const iterations = data.history.map(item => item.iteration);
+                    const labels = data.history.map(item => item.total_timesteps >= 1000 ? `${(item.total_timesteps / 1000).toFixed(1)}k` : item.total_timesteps.toString());
                     const rewards = data.history.map(item => item.ep_rew_mean);
+                    const chartKey = `${data.history.length}:${latest.total_timesteps}:${latest.ep_rew_mean.toFixed(2)}`;
                     
-                    if (iterations.length > 0 && iterations[iterations.length - 1] !== lastIteration) {
-                        chart.data.labels = iterations;
+                    if (labels.length > 0 && chartKey !== lastChartKey) {
+                        chart.data.labels = labels;
                         chart.data.datasets[0].data = rewards;
                         
                         if (rewards.length >= 2) {
@@ -1168,7 +1239,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         }
                         
                         chart.update('none');
-                        lastIteration = iterations[iterations.length - 1];
+                        lastChartKey = chartKey;
                     }
                 })
                 .catch(err => {
@@ -1390,16 +1461,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
 
+    def _send_bytes(self, status_code, content_type, payload):
+        try:
+            self.send_response(status_code)
+            if content_type:
+                self.send_header("Content-type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Client closed or aborted the connection before receiving the full response
+            pass
+
     def do_GET(self):
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
         
         if path == "/" or path == "":
-            self.send_response(200)
-            self.send_header("Content-type", "text/html")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            self.wfile.write(HTML_TEMPLATE.encode("utf-8"))
+            self._send_bytes(200, "text/html; charset=utf-8", HTML_TEMPLATE.encode("utf-8"))
             
         elif path == "/data":
             # Check training activity
@@ -1419,20 +1500,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "total_training_time": data["total_training_time"]
             }
             
-            self.send_response(200)
-            self.send_header("Content-type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            self.wfile.write(json.dumps(response_data).encode("utf-8"))
+            self._send_bytes(200, "application/json", json.dumps(response_data).encode("utf-8"))
             
         else:
-            self.send_response(404)
-            self.end_headers()
-            self.wfile.write(b"404 Not Found")
+            self._send_bytes(404, "text/plain; charset=utf-8", b"404 Not Found")
 
 def run_server():
     server_address = ("", PORT)
-    httpd = HTTPServer(server_address, DashboardHandler)
+    httpd = ThreadingHTTPServer(server_address, DashboardHandler)
     print("="*60)
     print(f" ZEEPKIST AI TELEMETRY SERVER STARTED")
     print(f" Dashboard URL:  http://localhost:{PORT}")

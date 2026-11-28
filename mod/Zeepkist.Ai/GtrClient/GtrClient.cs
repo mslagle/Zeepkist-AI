@@ -59,6 +59,7 @@ namespace Zeepkist.Ai.GtrClient
                     IFrame f = ghost.GetFrame(i);
                     GhostFrame frame = new GhostFrame
                     {
+                        Time = f.Time,
                         Position = f.Position,
                         Rotation = f.Rotation,
                         Speed = 0f,
@@ -159,8 +160,9 @@ namespace Zeepkist.Ai.GtrClient
             return null;
         }
 
-        public async Task<string> GetBestGhostUrl(string hash, int checkCount = 1000)
+        public async Task<List<string>> GetMultiPercentileGhostUrls(string hash, int checkCount = 1000)
         {
+            var urls = new List<string>();
             var request = new GraphQLRequest
             {
                 Query = """
@@ -191,24 +193,43 @@ namespace Zeepkist.Ai.GtrClient
                     var records = nodes[0].Records?.Nodes;
                     if (records != null && records.Count > 0)
                     {
-                        // Pick a middle-ranked one as requested earlier
-                        var recordsNotBlank = records.Where(x => x.RecordMedia?.GhostUrl != null).ToList();
+                        var recordsNotBlank = records
+                            .Where(x => !string.IsNullOrEmpty(x.RecordMedia?.GhostUrl))
+                            .ToList();
                         int count = recordsNotBlank.Count;
-                        int indexToPick = count / 2;
-                        string url = recordsNotBlank[indexToPick].RecordMedia?.GhostUrl;
-                        if (!string.IsNullOrEmpty(url))
+                        if (count > 0)
                         {
-                            if (url.StartsWith("//")) url = "https:" + url;
-                            return url;
+                            // Put 50% median first as primary anchor, followed by 15%, 30%, 65%, 80% percentiles
+                            double[] percentiles = new double[] { 0.50, 0.15, 0.30, 0.65, 0.80 };
+                            HashSet<int> usedIndices = new HashSet<int>();
+                            foreach (double p in percentiles)
+                            {
+                                int idx = Mathf.Clamp((int)(count * p), 0, count - 1);
+                                if (usedIndices.Add(idx))
+                                {
+                                    string url = recordsNotBlank[idx].RecordMedia?.GhostUrl;
+                                    if (!string.IsNullOrEmpty(url))
+                                    {
+                                        if (url.StartsWith("//")) url = "https:" + url;
+                                        urls.Add(url);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
             catch (Exception ex)
             {
-                logger.LogError("[GtrClient] Error getting ghost URL: " + ex.Message);
+                logger.LogError("[GtrClient] Error getting multi-percentile ghost URLs: " + ex.Message);
             }
-            return null;
+            return urls;
+        }
+
+        public async Task<string> GetBestGhostUrl(string hash, int checkCount = 1000)
+        {
+            var urls = await GetMultiPercentileGhostUrls(hash, checkCount);
+            return urls.FirstOrDefault();
         }
     }
 }

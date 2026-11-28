@@ -7,6 +7,7 @@ import time
 import os
 import re
 import struct
+from track_analyzer import TrackAnalyzer
 
 def append_training_log(msg):
     try:
@@ -27,6 +28,12 @@ def json_numpy_default(obj):
     if isinstance(obj, np.ndarray):
         return obj.tolist()
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+LIDAR_ANGLES_DEG = np.array([-32.0, -20.0, -12.0, -5.0, 0.0, 5.0, 12.0, 20.0, 32.0], dtype=np.float32)
+LIDAR_DIRS_NORM = LIDAR_ANGLES_DEG / 32.0
+LIDAR_MAX_DIST = 25.0
+
 
 class ZeepkistEnv(gym.Env):
     def __init__(self, telemetry_port=9090, input_port=9091, points_port=9092, host='127.0.0.1', use_curriculum=False, instance_id=None):
@@ -53,8 +60,16 @@ class ZeepkistEnv(gym.Env):
             dtype=np.float32
         )
 
-        # Observation space: 47 Continuous values (4 multi-horizon lookaheads + path curvature + 5 road-aligned LIDAR beams)
-        self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(47,), dtype=np.float32)
+        # Observation space: 55 Continuous values
+        # 0..6: Local dynamics (vel_local[3], ang_vel_local[3], speed[1])
+        # 7..16: Strategic line target (rel_pos[3], rel_rot[4], target_speed[1], flags[2])
+        # 17..22: Ground normal[3], track tangent dir[3]
+        # 23..35: 4 multi-horizon lookaheads (12) + curvature_delta (1)
+        # 36..44: 9-beam 25m surface-normal filtered SphereCast distances (9)
+        # 45: safe_gap_offset (-1..1 best non-intercepting steering direction) (1)
+        # 46..48: Corridor bounds [left_margin_norm, right_margin_norm, safe_offset_norm] (3)
+        # 49..54: [last_steering, is_slipping, surface_friction, progress, has_ghost, is_grounded] (6)
+        self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(55,), dtype=np.float32)
 
         # Network setup
         self.telemetry_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -63,14 +78,19 @@ class ZeepkistEnv(gym.Env):
         except Exception:
             pass
         self.telemetry_socket.bind((self.host, self.telemetry_port))
-        self.telemetry_socket.settimeout(0.5) 
+        self.telemetry_socket.settimeout(0.5)
 
         self.input_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        
+
         self.last_telemetry = None
         self.current_level_hash = None
-        self.ghost_frames = None # List of dicts {p, r, s, a, b}
-        
+        self.ghost_frames = None  # Master Strategic Racing Line frames [{p, r, s, a, b, lc, rc, so}]
+        self.alt_ghosts = []
+        self.physics_paused = False
+
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        self.track_analyzer = TrackAnalyzer(script_dir=script_dir)
+
         self.last_ghost_index = 0
         self.max_ghost_index = 0
         self.global_max_ghost_index = 0
@@ -79,12 +99,11 @@ class ZeepkistEnv(gym.Env):
         self.last_steering = 0.0
         self.episode_reward = 0.0
         self.last_log_time = time.time()
-        
+
         # Cumulative Time Tracking
         self.initial_unity_time = None
         self.current_unity_time = 0.0
         self.start_session_time = time.time()
-        script_dir = os.path.dirname(os.path.abspath(__file__))
         self.time_file = os.path.join(script_dir, "zeepkist_total_time.txt")
         self.accumulated_time = 0.0
         if os.path.exists(self.time_file):
@@ -92,9 +111,10 @@ class ZeepkistEnv(gym.Env):
                 with open(self.time_file, "r") as f:
                     self.accumulated_time = float(f.read().strip())
                 print(f"Loaded cumulative training time: {self.accumulated_time:.1f}s")
-            except: pass
+            except Exception:
+                pass
 
-        # Run Recording System (Stores all runs in same JSON schema as ghosts for replay)
+        # Run Recording System (Stores all runs in same JSON schema as ghosts for replay & TrackAnalyzer)
         self.runs_dir = os.path.join(script_dir, "runs")
         os.makedirs(self.runs_dir, exist_ok=True)
         self.current_episode_frames = []
@@ -102,34 +122,59 @@ class ZeepkistEnv(gym.Env):
         if not os.path.exists("ghosts"):
             os.makedirs("ghosts")
 
+    def set_physics_pause(self, paused: bool):
+        """Freezes or unfreezes Unity FixedUpdate (Time.timeScale = 0f) during neural network updates."""
+        self.physics_paused = bool(paused)
+        for _ in range(3):
+            self._send_input(self.last_steering, 0.0, 0.0, reset=False)
+            time.sleep(0.005)
+
+    def get_run_metrics(self):
+        """Returns current track progress metrics for Best-Weight Rollback Guard."""
+        return {
+            "max_ghost_index": int(self.max_ghost_index),
+            "global_max_ghost_index": int(self.global_max_ghost_index)
+        }
+
     def _receive_points_from_mod(self, expected_hash):
-        print(f"Connecting to mod TCP server for ghost data ({expected_hash})...")
+        print(f"Connecting to mod TCP server for ghost & corridor data ({expected_hash})...")
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(10.0)
+                s.settimeout(12.0)
                 s.connect((self.host, self.points_port))
-                
+
                 size_data = s.recv(4)
-                if not size_data: return False
+                if not size_data:
+                    return False
                 total_size = int.from_bytes(size_data, byteorder='little')
-                
+
                 chunks = []
                 received = 0
                 while received < total_size:
                     chunk = s.recv(min(total_size - received, 65536))
-                    if not chunk: break
+                    if not chunk:
+                        break
                     chunks.append(chunk)
                     received += len(chunk)
-                
+
                 payload = b"".join(chunks).decode('utf-8')
                 msg = json.loads(payload)
-                
-                if expected_hash and msg.get("LevelHash") != expected_hash:
-                    print(f"TCP Ghost hash mismatch: received {msg.get('LevelHash')}, expected {expected_hash}")
+
+                recv_hash = msg.get("LevelHash")
+                if expected_hash and recv_hash != expected_hash:
+                    print(f"TCP Ghost hash mismatch: received {recv_hash}, expected {expected_hash}")
                     return False
-                
-                self.ghost_frames = msg.get("Frames", [])
-                print(f"Successfully received {len(self.ghost_frames)} rich ghost frames (Level: {msg.get('LevelHash')}).")
+
+                raw_frames = msg.get("Frames", [])
+                self.alt_ghosts = msg.get("AltGhosts", [])
+                print(
+                    f"Received {len(raw_frames)} primary corridor frames + "
+                    f"{len(self.alt_ghosts)} alternate percentile ghosts (Level: {recv_hash})."
+                )
+                # Synthesize Master Strategic Racing Line from C# corridor + multi-ghosts + non-intercepting past runs
+                self.ghost_frames = self.track_analyzer.build_strategy(
+                    recv_hash or expected_hash, raw_frames, self.alt_ghosts
+                )
                 return True
         except Exception as e:
             print(f"TCP Ghost Error: {e}")
@@ -152,14 +197,20 @@ class ZeepkistEnv(gym.Env):
                 self.telemetry_socket.setblocking(True)
                 self.telemetry_socket.settimeout(0.5)
 
-            if not data: return False
-            
+            if not data:
+                return False
+
             ptr = 0
             def read_float():
                 nonlocal ptr
                 val = struct.unpack('<f', data[ptr:ptr+4])[0]
                 ptr += 4
                 return float(val)
+            def read_int():
+                nonlocal ptr
+                val = struct.unpack('<i', data[ptr:ptr+4])[0]
+                ptr += 4
+                return int(val)
             def read_bool():
                 nonlocal ptr
                 val = data[ptr] != 0
@@ -171,7 +222,8 @@ class ZeepkistEnv(gym.Env):
                 while True:
                     byte = data[ptr]; ptr += 1
                     length |= (byte & 0x7F) << shift
-                    if (byte & 0x80) == 0: break
+                    if (byte & 0x80) == 0:
+                        break
                     shift += 7
                 val = data[ptr:ptr+length].decode('utf-8')
                 ptr += length
@@ -182,7 +234,7 @@ class ZeepkistEnv(gym.Env):
             if self.initial_unity_time is None:
                 self.initial_unity_time = t['Time']
             self.current_unity_time = t['Time']
-            
+
             t['Position'] = {'x': read_float(), 'y': read_float(), 'z': read_float()}
             t['Rotation'] = {'x': read_float(), 'y': read_float(), 'z': read_float(), 'w': read_float()}
             t['Velocity'] = {'x': read_float(), 'y': read_float(), 'z': read_float()}
@@ -196,145 +248,197 @@ class ZeepkistEnv(gym.Env):
             t['IsSlipping'] = read_bool()
             t['IsGrounded'] = read_bool()
             t['SurfaceFriction'] = read_float()
-            
+
             t['GroundNormal'] = {'x': read_float(), 'y': read_float(), 'z': read_float()}
             t['CPDir'] = {'x': read_float(), 'y': read_float(), 'z': read_float()}
             t['CPRelPos'] = {'x': read_float(), 'y': read_float(), 'z': read_float()}
-            
+
             t['LevelHash'] = read_string()
             t['ResetReason'] = read_string()
-            
-            # 5-beam Road-Aligned LIDAR distances (meters)
-            try:
-                t['Lidar'] = [read_float(), read_float(), read_float(), read_float(), read_float()]
-            except Exception:
-                t['Lidar'] = [8.0, 8.0, 8.0, 8.0, 8.0]
-            
+
+            # Read 9-beam 25m SphereCast obstacle distances (with backward-compatible fallback)
+            remaining = len(data) - ptr
+            if remaining >= 9 * 4:
+                t['Lidar'] = [read_float() for _ in range(9)]
+                if len(data) - ptr >= 4:
+                    t['SpawnCount'] = read_int()
+                else:
+                    t['SpawnCount'] = 0
+            elif remaining >= 5 * 4:
+                five_beams = [read_float() for _ in range(5)]
+                # Interpolate 5 beams to 9 beams if old mod binary is running
+                t['Lidar'] = list(np.interp(np.linspace(0, 4, 9), np.arange(5), five_beams))
+                t['SpawnCount'] = 0
+            else:
+                t['Lidar'] = [LIDAR_MAX_DIST] * 9
+                t['SpawnCount'] = 0
+
             self.last_telemetry = t
-            
-            if self.current_level_hash != t['LevelHash']:
+
+            if self.current_level_hash != t['LevelHash'] and t['LevelHash'] not in ("Unknown", "BC_TRAIN"):
                 self.current_level_hash = t['LevelHash']
                 self.ghost_frames = None
                 self.global_max_ghost_index = 0
-                
+
             return True
-        except Exception: return False
+        except Exception:
+            return False
 
     def _rotate_to_local(self, world_vec, quat):
-        # Unity Quat: [x, y, z, w] -> Inverse: [-x, -y, -z, w]
         x, y, z, w = quat['x'], quat['y'], quat['z'], quat['w']
-        q_vec = np.array([-x, -y, -z])
-        v = np.array(world_vec)
+        q_vec = np.array([-x, -y, -z], dtype=np.float32)
+        v = np.array(world_vec, dtype=np.float32)
         a = np.cross(q_vec, v) + w * v
-        return v + 2 * np.cross(q_vec, a)
+        return v + 2.0 * np.cross(q_vec, a)
 
     def _relative_quaternion(self, q_car, q_ghost):
-        # q_car (t['Rotation']): {'x':..., 'y':..., 'z':..., 'w':...}
-        # q_ghost (gf['r']): list [x,y,z,w]
-        # Calculate q_inv = [-q_car.x, -q_car.y, -q_car.z, q_car.w]
         ax, ay, az, aw = -q_car['x'], -q_car['y'], -q_car['z'], q_car['w']
         bx, by, bz, bw = q_ghost[0], q_ghost[1], q_ghost[2], q_ghost[3]
-        
-        # Hamilton product: q_inv * q_ghost
         x = aw * bx + ax * bw + ay * bz - az * by
         y = aw * by - ax * bz + ay * bw + az * bx
         z = aw * bz + ax * by - ay * bx + az * bw
         w = aw * bw - ax * bx - ay * by - az * bz
         return np.array([x, y, z, w], dtype=np.float32)
 
+    @staticmethod
+    def compute_safe_gap_offset(lidar_normalized, lookahead_near_local):
+        """
+        Determines the best non-intercepting steering direction in [-1.0, +1.0] from the 9-beam
+        25m SphereCast array, favoring wide obstacle-free corridors aligned with the strategic lookahead.
+        """
+        d = np.clip(np.asarray(lidar_normalized, dtype=np.float32), 0.0, 1.0)
+        if len(d) != 9:
+            d = np.ones(9, dtype=np.float32)
+
+        # Smooth across neighboring beams so the car steers into the center of wide openings
+        kernel = np.array([0.22, 0.56, 0.22], dtype=np.float32)
+        d_padded = np.pad(d, (1, 1), mode='edge')
+        d_smooth = np.convolve(d_padded, kernel, mode='valid')
+
+        desired_angle = np.arctan2(float(lookahead_near_local[0]), max(1.0, float(lookahead_near_local[2])))
+        desired_norm = float(np.clip(desired_angle / np.radians(32.0), -1.0, 1.0))
+
+        # If the path straight ahead (center 3 beams: -5, 0, +5 deg) is clear >18m, follow the strategic line directly
+        if float(np.min(d[3:6])) > 0.72:
+            return desired_norm
+
+        # Obstacle ahead within 18m: prioritize non-intercepting range (d_smooth^2), tie-break by proximity to strategic lookahead
+        scores = (d_smooth ** 2) - 0.25 * np.abs(LIDAR_DIRS_NORM - desired_norm)
+        best_idx = int(np.argmax(scores))
+        return float(LIDAR_DIRS_NORM[best_idx])
+
     def _get_obs(self):
         t = self.last_telemetry
         if not t or not t.get('IsSpawned', False):
             self.fallen_off = False
+            self.veered_off = False
             return np.zeros(self.observation_space.shape[0], dtype=np.float32)
 
-        car_pos = np.array([t['Position']['x'], t['Position']['y'], t['Position']['z']])
+        car_pos = np.array([t['Position']['x'], t['Position']['y'], t['Position']['z']], dtype=np.float32)
         car_quat = t['Rotation']
-        
+
         # 1. Local Dynamics
         vel_local = self._rotate_to_local([t['Velocity']['x'], t['Velocity']['y'], t['Velocity']['z']], car_quat)
         ang_vel_local = self._rotate_to_local([t['AngularVelocity']['x'], t['AngularVelocity']['y'], t['AngularVelocity']['z']], car_quat)
-        
-        # 2. Ghost Matching
-        rel_ghost_pos = np.zeros(3)
-        rel_ghost_rot = np.array([0,0,0,1])
+
+        # 2. Strategic Racing Line & Corridor Matching
+        rel_ghost_pos = np.zeros(3, dtype=np.float32)
+        rel_ghost_rot = np.array([0, 0, 0, 1], dtype=np.float32)
         ghost_speed = 0.0
-        ghost_flags = [0, 0]
-        lookahead1 = np.zeros(3)
-        lookahead2 = np.zeros(3)
+        ghost_flags = [0.0, 0.0]
+        corridor_info = [0.6, 0.6, 0.0]
         progress = 0.0
-        
+
         self.fallen_off = False
         self.veered_off = False
+        self.unannounced_respawn = False
+
         if self.ghost_frames:
-            # Generous forward search window (100 frames ~ 2.0s) so high speed does not clamp
-            search_start = max(0, self.last_ghost_index - 10)
-            search_end = min(len(self.ghost_frames), self.last_ghost_index + 100)
+            # Monotonic local search window [-2, +35] prevents index teleportation across loops or after crashes
+            search_start = max(0, self.last_ghost_index - 2)
+            search_end = min(len(self.ghost_frames), self.last_ghost_index + 35)
             subset = self.ghost_frames[search_start:search_end]
-            
+
             if len(subset) > 0:
-                pos_array = np.array([f['p'] for f in subset])
-                dists = np.sum((pos_array - car_pos)**2, axis=1)
-                best_local = np.argmin(dists)
+                pos_array = np.array([f['p'] for f in subset], dtype=np.float32)
+                dists = np.sum((pos_array - car_pos) ** 2, axis=1)
+                best_local = int(np.argmin(dists))
                 self.last_ghost_index = search_start + best_local
-            else:
-                # Fallback search
-                search_start_back = max(0, self.last_ghost_index - 20)
-                search_end_fwd = min(len(self.ghost_frames), self.last_ghost_index + 120)
-                pos_array = np.array([f['p'] for f in self.ghost_frames[search_start_back:search_end_fwd]])
-                dists = np.sum((pos_array - car_pos)**2, axis=1)
-                self.last_ghost_index = search_start_back + np.argmin(dists)
 
             gf = self.ghost_frames[self.last_ghost_index]
-            dist_to_line = np.linalg.norm(np.array(gf['p']) - car_pos)
-            
-            # Unannounced Respawn Detection (if car teleported back to start grid during background optimization)
-            dist_to_start = np.linalg.norm(np.array(self.ghost_frames[0]['p']) - car_pos)
-            if self.steps_in_episode > 20 and self.last_ghost_index > 40 and dist_to_start < 8.0:
+            dist_to_line = float(np.linalg.norm(np.array(gf['p'], dtype=np.float32) - car_pos))
+
+            # Unannounced Respawn Detection (only if car already drove >20m away from start and returned to grid)
+            dist_to_start = float(np.linalg.norm(np.array(self.ghost_frames[0]['p'], dtype=np.float32) - car_pos))
+            self.max_dist_from_start = max(getattr(self, 'max_dist_from_start', 0.0), dist_to_start)
+            if (
+                self.steps_in_episode > 40
+                and self.max_dist_from_start > 20.0
+                and dist_to_start < 4.0
+                and float(t.get('Speed', 0.0)) < 2.5
+            ):
                 self.unannounced_respawn = True
                 self.last_ghost_index = 0
                 gf = self.ghost_frames[0]
                 dist_to_line = dist_to_start
-            else:
-                self.unannounced_respawn = False
 
             # Failure Conditions: Only check veering after starting grid warmup (step > 30)
-            if self.steps_in_episode > 30 and self.last_ghost_index > 5:
-                self.veered_off = dist_to_line > 15.0
-                self.fallen_off = (gf['p'][1] - car_pos[1]) > 15.0 or self.veered_off
-            else:
-                self.veered_off = False
-                self.fallen_off = False
-            
-            rel_ghost_pos = self._rotate_to_local(gf['p'] - car_pos, car_quat)
-            # Relative Rotation (Ghost Quat * Inverse Car Quat)
-            rel_ghost_rot = self._relative_quaternion(car_quat, gf['r'])
-            ghost_speed = gf['s']
-            ghost_flags = [1.0 if gf['a'] else 0.0, 1.0 if gf['b'] else 0.0]
-            
-            # Multi-Horizon Lookaheads (Near ~0.20s, Mid ~0.50s, Far ~1.10s, Horizon ~1.90s)
-            lh1_idx = min(len(self.ghost_frames)-1, self.last_ghost_index + 10)
-            lh2_idx = min(len(self.ghost_frames)-1, self.last_ghost_index + 25)
-            lh3_idx = min(len(self.ghost_frames)-1, self.last_ghost_index + 55)
-            lh4_idx = min(len(self.ghost_frames)-1, self.last_ghost_index + 95)
-            
-            lookahead1 = self._rotate_to_local(np.array(self.ghost_frames[lh1_idx]['p']) - car_pos, car_quat)
-            lookahead2 = self._rotate_to_local(np.array(self.ghost_frames[lh2_idx]['p']) - car_pos, car_quat)
-            lookahead3 = self._rotate_to_local(np.array(self.ghost_frames[lh3_idx]['p']) - car_pos, car_quat)
-            lookahead4 = self._rotate_to_local(np.array(self.ghost_frames[lh4_idx]['p']) - car_pos, car_quat)
+            if self.steps_in_episode > 30 and self.last_ghost_index > 3:
+                self.veered_off = dist_to_line > 28.0
+                self.fallen_off = (gf['p'][1] - car_pos[1]) > 25.0 or self.veered_off
 
-            # Chicane / Curvature delta (Lateral difference between Far and Near lookahead indicates S-curves)
+            rel_ghost_pos = self._rotate_to_local(np.array(gf['p'], dtype=np.float32) - car_pos, car_quat)
+            rel_ghost_rot = self._relative_quaternion(car_quat, gf['r'])
+            ghost_speed = float(gf.get('s', 15.0))
+            ghost_flags = [1.0 if gf.get('a', False) else 0.0, 1.0 if gf.get('b', False) else 0.0]
+
+            # Corridor margins relative to car's current lateral position
+            lc = float(gf.get('lc', -3.0))
+            rc = float(gf.get('rc', 3.0))
+            so = float(gf.get('so', 0.0))
+            # rel_ghost_pos[0] is ghost_x in car frame => car lateral offset from ghost is -rel_ghost_pos[0]
+            car_lat_from_line = -float(rel_ghost_pos[0])
+            left_margin = np.clip((car_lat_from_line - lc) / 5.0, -1.0, 2.0)
+            right_margin = np.clip((rc - car_lat_from_line) / 5.0, -1.0, 2.0)
+            corridor_info = [float(left_margin), float(right_margin), float(so / 5.0)]
+
+            # Multi-Horizon Lookaheads along Master Strategic Racing Line
+            # Extrapolate past the final waypoint along the finish tangent so lookaheads never collapse at the finish gate!
+            n_gf = len(self.ghost_frames)
+            end_p = np.array(self.ghost_frames[-1]['p'], dtype=np.float32)
+            prev_p = np.array(self.ghost_frames[max(0, n_gf - 4)]['p'], dtype=np.float32)
+            end_vec = end_p - prev_p
+            end_norm = float(np.linalg.norm(end_vec))
+            end_dir = (end_vec / end_norm) if end_norm > 1e-3 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            avg_step_m = max(1.0, end_norm / float(max(1, min(3, n_gf - 1))))
+
+            def _get_lookahead_world(offset_wps):
+                idx = self.last_ghost_index + offset_wps
+                if idx < n_gf:
+                    return np.array(self.ghost_frames[idx]['p'], dtype=np.float32)
+                overshoot = idx - (n_gf - 1)
+                return end_p + end_dir * (overshoot * avg_step_m)
+
+            lh1_world = _get_lookahead_world(10)
+            lh2_world = _get_lookahead_world(25)
+            lh3_world = _get_lookahead_world(55)
+            lh4_world = _get_lookahead_world(95)
+
+            lookahead1 = self._rotate_to_local(lh1_world - car_pos, car_quat)
+            lookahead2 = self._rotate_to_local(lh2_world - car_pos, car_quat)
+            lookahead3 = self._rotate_to_local(lh3_world - car_pos, car_quat)
+            lookahead4 = self._rotate_to_local(lh4_world - car_pos, car_quat)
+
             curvature_delta = [float(lookahead3[0] - lookahead1[0])]
 
-            # Road tangent direction along the track spline (curve guidance)
-            tangent_world = np.array(self.ghost_frames[lh1_idx]['p']) - np.array(gf['p'])
+            tangent_world = lh1_world - np.array(gf['p'], dtype=np.float32)
             tangent_norm = np.linalg.norm(tangent_world)
             if tangent_norm > 1e-3:
                 track_dir_world = tangent_world / tangent_norm
             else:
-                track_dir_world = np.array([0.0, 0.0, 1.0])
+                track_dir_world = np.array([0.0, 0.0, 1.0], dtype=np.float32)
             track_dir_local = self._rotate_to_local(track_dir_world, car_quat)
-            progress = self.last_ghost_index / len(self.ghost_frames)
+            progress = self.last_ghost_index / float(len(self.ghost_frames))
         else:
             track_dir_local = self._rotate_to_local([t['CPDir']['x'], t['CPDir']['y'], t['CPDir']['z']], car_quat)
             lookahead1 = np.zeros(3, dtype=np.float32)
@@ -345,32 +449,46 @@ class ZeepkistEnv(gym.Env):
 
         # 3. Environment Sensors
         ground_normal_local = self._rotate_to_local([t['GroundNormal']['x'], t['GroundNormal']['y'], t['GroundNormal']['z']], car_quat)
-        
-        # 4. Track-Spline Aligned LIDAR Sensor (5 Beams normalized 0.0 - 1.0, 8m max range)
-        lidar_normalized = np.array(t.get('Lidar', [8.0]*5), dtype=np.float32) / 8.0
-        
+
+        # 4. 9-Beam 25m Surface-Normal Filtered SphereCast Sensor (normalized 0.0 - 1.0)
+        raw_lidar = t.get('Lidar', [LIDAR_MAX_DIST] * 9)
+        if len(raw_lidar) == 5:
+            raw_lidar = list(np.interp(np.linspace(0, 4, 9), np.arange(5), raw_lidar))
+        lidar_normalized = np.clip(np.array(raw_lidar, dtype=np.float32) / LIDAR_MAX_DIST, 0.0, 1.0)
+        # Filter concave ramp/crest self-hits where all 3 center beams uniformly hit the road surface <2.5m ahead
+        c_beams = lidar_normalized[3:6]
+        if float(np.max(c_beams)) < (2.5 / LIDAR_MAX_DIST) and float(np.max(c_beams) - np.min(c_beams)) < (1.0 / LIDAR_MAX_DIST):
+            lidar_normalized = np.ones(9, dtype=np.float32)
+
+        safe_gap_offset = self.compute_safe_gap_offset(lidar_normalized, lookahead1)
+
         obs = np.concatenate([
             vel_local, ang_vel_local, [t['Speed']],
             rel_ghost_pos, rel_ghost_rot, [ghost_speed], ghost_flags,
             ground_normal_local, track_dir_local,
             lookahead1, lookahead2, lookahead3, lookahead4, curvature_delta,
-            lidar_normalized,
+            lidar_normalized, [safe_gap_offset], corridor_info,
             [self.last_steering], [1.0 if t['IsSlipping'] else 0.0], [t['SurfaceFriction']],
             [progress], [1.0 if self.ghost_frames else 0.0],
-            [1.0 if t['IsGrounded'] else 0.0] # Groundedness (Index 46)
+            [1.0 if t['IsGrounded'] else 0.0]  # Index 54
         ]).astype(np.float32)
-        
+
         return np.nan_to_num(obs)
 
     def _calculate_reward(self, obs, action):
-        # 0-2: VelLocal, 7-9: RelGhostPos, 17-19: GroundNormal, 20-22: CPDir, 46: IsGrounded
         vel_local = obs[0:3]
-        speed = obs[6]
+        speed = float(obs[6])
         rel_ghost_pos = obs[7:10]
-        is_grounded = obs[46] > 0.5
+        target_ghost_speed = max(8.0, float(obs[14]))
         ghost_is_braking = obs[16] > 0.5
-        
-        # 0. TIME COST (Small step penalty so faster completion times earn higher cumulative return)
+        track_dir_local = obs[20:23]
+        lidar_norm = obs[36:45]
+        safe_gap_offset = float(obs[45])
+        left_margin_norm = float(obs[46])
+        right_margin_norm = float(obs[47])
+        is_grounded = obs[54] > 0.5
+
+        # 0. TIME COST (Encourages fast lap completion)
         reward = -0.05
 
         # 1. CHECKPOINTS (+1,000)
@@ -378,104 +496,166 @@ class ZeepkistEnv(gym.Env):
             reward += 1000.0
             print(f"[REWARD] Checkpoint reached! +1000")
 
-        # 2. DISTANCE / TRACK PROGRESS (+25 per new waypoint along median ghost spline)
+        # 2. MONOTONIC TRACK PROGRESS (+25 per new waypoint along Master Strategic Racing Line)
         if self.last_ghost_index > self.max_ghost_index:
-            new_waypoints = self.last_ghost_index - self.max_ghost_index
+            new_waypoints = min(15, self.last_ghost_index - self.max_ghost_index)
             reward += new_waypoints * 25.0
             self.max_ghost_index = self.last_ghost_index
-        
-        # 3. SPEED & LINE FOLLOWING (Rewards matching and exceeding ghost speed on the line)
-        dist_to_path = np.linalg.norm(rel_ghost_pos)
-        track_dir_local = obs[20:23]
+
+        # 3. CORRIDOR-AWARE SPEED REWARD (No penalty for deviating from median line when inside safe corridor!)
+        dist_to_path = float(np.linalg.norm(rel_ghost_pos))
         road_heading_alignment = max(0.0, float(track_dir_local[2]))
-        target_ghost_speed = max(10.0, float(obs[14]))
+        inside_safe_corridor = (left_margin_norm > 0.05) and (right_margin_norm > 0.05)
 
-        # Line accuracy factor (1.0 right on centerline, decays as car drifts)
-        on_line_factor = road_heading_alignment * np.exp(-dist_to_path * 0.4)
-        
-        # Speed ratio: current speed vs. recorded median ghost speed
-        speed_ratio = speed / target_ghost_speed
-
-        # Scaled reward: matching speed gives +2.0, exceeding ghost speed gives accelerated bonus!
-        if speed_ratio >= 1.0:
-            speed_reward = 2.0 + (speed_ratio - 1.0) * 3.0  # High bonus for exceeding human speed
+        if inside_safe_corridor and dist_to_path < 3.5:
+            # Full speed reward anywhere inside the verified obstacle-free corridor
+            on_line_factor = road_heading_alignment
         else:
-            speed_reward = speed_ratio * 2.0  # Proportional ramp-up as speed approaches ghost
+            on_line_factor = road_heading_alignment * float(np.exp(-max(0.0, dist_to_path - 1.5) * 0.35))
+
+        speed_ratio = speed / target_ghost_speed
+        if speed_ratio >= 1.0:
+            speed_reward = 2.0 + (speed_ratio - 1.0) * 3.5
+        else:
+            speed_reward = speed_ratio * 2.0
 
         reward += speed_reward * on_line_factor
 
-        # Off-line penalty (if drifting > 3.0m away from the line)
+        # Penalize leaving the verified safe corridor bounds (capped so long runs never score worse than early crashes!)
+        off_line_pen = 0.0
+        if left_margin_norm < 0.0:
+            off_line_pen += min(0.25, abs(left_margin_norm) * 0.25)
+        if right_margin_norm < 0.0:
+            off_line_pen += min(0.25, abs(right_margin_norm) * 0.25)
         if dist_to_path > 3.0:
-            reward -= (dist_to_path - 3.0) * 0.5
-        
-        # 4. MOMENTUM CONSERVATION & SMOOTHNESS (Relaxed for agile chicane slalom swerves)
-        steering = action[0]
+            off_line_pen += min(0.35, (dist_to_path - 3.0) * 0.04)
+        reward -= min(0.45, off_line_pen)
+
+        # Final-approach finish-gate homing bonus (last 10% of track)
+        progress = float(obs[52])
+        if progress > 0.90 and dist_to_path < 5.0:
+            reward += (1.0 - dist_to_path / 5.0) * road_heading_alignment * 3.0
+
+        # 4. PROACTIVE OBSTACLE AVOIDANCE & NON-INTERCEPTING GAP ALIGNMENT
+        steering = float(action[0])
+        center_beams_min = float(np.min(lidar_norm[3:6]))  # Beams at -5, 0, +5 deg (out to 25m)
+        overall_min_dist = float(np.min(lidar_norm)) * LIDAR_MAX_DIST
+
+        if center_beams_min < 0.80 and progress < 0.96:
+            # Obstacle detected within 20m dead ahead: strongly reward steering around it toward safe_gap_offset!
+            urgency = 1.0 - (center_beams_min / 0.80)
+            align_with_gap = 1.0 - abs(steering - safe_gap_offset)
+            reward += urgency * align_with_gap * 3.0
+
+        if overall_min_dist < 3.5 and progress < 0.96:
+            reward -= min(0.50, (3.5 - overall_min_dist) * 0.15)
+
+        # Hard obstacle impact detection (sudden speed loss > 3.5 m/s in 1 step without braking)
+        prev_speed = getattr(self, 'prev_speed', speed)
+        brake_input_chk = float(action[1])
+        if self.steps_in_episode > 200 and brake_input_chk <= 0.30 and (prev_speed - speed) > 3.5:
+            reward -= 200.0
+        self.prev_speed = speed
+
+        # 5. MOMENTUM CONSERVATION, ANTI-SLIP & SMOOTHNESS
         reward -= abs(steering) * (speed / 100.0) * 0.02
-        
         steering_change = abs(steering - self.last_steering)
-        reward -= (steering_change ** 2) * 0.1
+        reward -= (steering_change ** 2) * 0.08
+        if float(obs[50]) > 0.5 and speed > 18.0:
+            # Penalize high-speed tire slip (skidding scrubs 10-15 km/h of gravity momentum!)
+            reward -= 1.5
         self.last_steering = steering
 
-        # 5. BRAKING PENALTY (Discourage unnecessary braking on open track)
-        brake_input = action[1]
+        # 6. BRAKING PENALTY
+        brake_input = float(action[1])
         if brake_input > 0.01:
-            if is_grounded and not ghost_is_braking:
+            if is_grounded and not ghost_is_braking and center_beams_min > 0.4:
                 reward -= brake_input * 3.0
             else:
                 reward -= brake_input * 0.05
 
-        # 6. TRACK-SPLINE ALIGNED LIDAR BARRIER REPULSION (Soft avoidance penalty when nearing obstacles)
-        min_lidar = min(self.last_telemetry.get('Lidar', [8.0]*5))
-        if min_lidar < 2.0:
-            reward -= (2.0 - min_lidar) * 0.50
-
-        return reward
+        return float(reward)
 
     def force_mod_reset(self):
-        """Sends an immediate reset signal to the mod without advancing the simulation."""
-        print("!!! FORCING MOD RESET FOR BRAIN UPDATE !!!")
+        """Sends an immediate reset signal to the mod."""
         self._send_input(0.0, 0.0, 0.0, reset=True)
 
     def step(self, action):
         self.steps_in_episode += 1
-        steering, brake, arms = action[0], action[1], action[2]
-        
-        # 1:1 Direct Input
-        self._send_input(steering, brake, arms)
-        
+        steering, brake, arms = float(action[0]), float(action[1]), float(action[2])
+
+        # Deadzone for brake and arms so PPO Gaussian exploration noise around 0.0 never drags the brakes
+        brake_cmd = brake if brake > 0.30 else 0.0
+        arms_cmd = arms if arms > 0.30 else 0.0
+        # High-speed Traction Control: gently relax steering only when tires actively break traction
+        steer_cmd = steering
+        if self.last_telemetry:
+            cur_spd = float(self.last_telemetry.get('Speed', 0.0))
+            if self.last_telemetry.get('IsSlipping', False) and cur_spd > 20.0:
+                steer_cmd = steering * 0.55
+
+        self._send_input(steer_cmd, brake_cmd, arms_cmd)
+
         if not self._receive_telemetry():
             return self._get_obs(), 0.0, False, False, {}
 
-        # Capture telemetry frame for run replay recording
         t = self.last_telemetry
         if t and t.get('IsSpawned', False):
             self.current_episode_frames.append({
                 'p': [round(float(t['Position']['x']), 3), round(float(t['Position']['y']), 3), round(float(t['Position']['z']), 3)],
                 'r': [round(float(t['Rotation']['x']), 4), round(float(t['Rotation']['y']), 4), round(float(t['Rotation']['z']), 4), round(float(t['Rotation']['w']), 4)],
                 's': round(float(t['Speed']), 2),
-                'a': round(float(action[2]), 2),
-                'b': round(float(action[1]), 2),
-                'steer': round(float(action[0]), 2)
+                'a': round(float(arms), 2),
+                'b': round(float(brake), 2),
+                'steer': round(float(steering), 2)
             })
 
         obs = self._get_obs()
-        reward = self._calculate_reward(obs, action)
-        self.episode_reward += reward
-        
-        if self.last_ghost_index > self.global_max_ghost_index:
-            self.global_max_ghost_index = self.last_ghost_index
-        
-        # Stuck / Slow Crawl Detection (Only check after warmup period: steps > 80 ~1.6s)
-        speed = obs[6]
+
+        # Check for immediate death / wheel loss / finish BEFORE adding any step reward!
         terminated = False
         termination_reason = "None"
-        if self.steps_in_episode > 80 and speed < 5.0:
+        is_spawned = self.last_telemetry.get('IsSpawned', False)
+        reset_reason = self.last_telemetry.get('ResetReason', 'None')
+        if not is_spawned:
+            self.unspawned_streak = getattr(self, 'unspawned_streak', 0) + 1
+        else:
+            self.unspawned_streak = 0
+
+        if not is_spawned and self.steps_in_episode > 10 and (reset_reason not in ("None", "") or self.unspawned_streak >= 25):
+            termination_reason = reset_reason if reset_reason not in ("None", "") else "Unspawned"
+            if termination_reason == "Finished":
+                expected_steps = len(self.ghost_frames) * 7.5 if self.ghost_frames else 6000.0
+                time_bonus = max(0.0, (expected_steps - self.steps_in_episode) * 8.0)
+                reward = 10000.0 + time_bonus
+            elif termination_reason == "Wheel Broken" or termination_reason.startswith("Crashed"):
+                reward = -2000.0
+            else:
+                reward = -150.0
+            self.episode_reward += reward
+            msg = f"[RESET] Reason: {termination_reason} | Final Reward: {self.episode_reward:.2f}"
+            print(msg)
+            append_training_log(msg)
+            terminated = True
+        elif not is_spawned:
+            # Brief 1-frame unspawned packet with Reason=None: hold reward at 0 without falsely killing the run
+            reward = 0.0
+        else:
+            reward = self._calculate_reward(obs, action)
+            self.episode_reward += reward
+
+        if self.last_ghost_index > self.global_max_ghost_index:
+            self.global_max_ghost_index = self.last_ghost_index
+
+        # Stuck / Slow Crawl Detection (after 3-2-1 countdown + initial rollout: steps > 200)
+        speed = float(obs[6])
+        if not terminated and self.steps_in_episode > 200 and speed < 2.5:
             if self.stuck_start_time is None:
                 self.stuck_start_time = time.time()
-            elif time.time() - self.stuck_start_time > 8.0:
-                termination_reason = "Stuck (Speed < 5.0 for 8s)"
+            elif time.time() - self.stuck_start_time > 6.0:
+                termination_reason = "Stuck (Speed < 2.5 for 6s)"
                 reward -= 150.0
-                self.episode_reward += (-150.0)
+                self.episode_reward -= 150.0
                 msg = f"[RESET] Reason: {termination_reason} | Final Reward: {self.episode_reward:.2f}"
                 print(msg)
                 append_training_log(msg)
@@ -483,7 +663,6 @@ class ZeepkistEnv(gym.Env):
         else:
             self.stuck_start_time = None
 
-        # Periodic Status Logging (Every 30 seconds)
         now = time.time()
         if now - self.last_log_time > 30.0:
             session_delta = 0.0
@@ -495,7 +674,6 @@ class ZeepkistEnv(gym.Env):
             append_training_log(msg)
             self.last_log_time = now
 
-        # Terminal conditions
         if not terminated:
             if getattr(self, 'unannounced_respawn', False):
                 termination_reason = "Respawned / Reset"
@@ -504,85 +682,89 @@ class ZeepkistEnv(gym.Env):
                 append_training_log(msg)
                 terminated = True
             elif getattr(self, 'fallen_off', False):
-                termination_reason = "Veered off track (>15m from line)" if getattr(self, 'veered_off', False) else "Fell off track (>15m below line)"
+                termination_reason = "Veered off track (>16m from line)" if getattr(self, 'veered_off', False) else "Fell off track (>15m below line)"
                 reward -= 150.0
-                self.episode_reward += (-150.0)
+                self.episode_reward -= 150.0
                 msg = f"[RESET] Reason: {termination_reason} | Final Reward: {self.episode_reward:.2f}"
                 print(msg)
                 append_training_log(msg)
                 terminated = True
-            elif not self.last_telemetry.get('IsSpawned', False) and self.steps_in_episode > 10:
-                termination_reason = self.last_telemetry.get('ResetReason', 'Unknown')
-                terminal_bonus = 5000.0 if termination_reason == "Finished" else -150.0
-                reward += terminal_bonus
-                self.episode_reward += terminal_bonus
-                msg = f"[RESET] Reason: {termination_reason} | Final Reward: {self.episode_reward:.2f}"
-                print(msg)
-                append_training_log(msg)
-                terminated = True
-                
-            if self.steps_in_episode > 15000: 
+
+            if self.steps_in_episode > 15000:
                 termination_reason = "Step Limit Reached"
                 msg = f"[RESET] Reason: {termination_reason} | Final Reward: {self.episode_reward:.2f}"
                 print(msg)
                 append_training_log(msg)
                 terminated = True
 
+        info = {"max_ghost_index": int(self.max_ghost_index), "termination_reason": termination_reason}
         if terminated:
+            # Update Master Strategic Racing Line if this episode found a faster non-intercepting segment line
+            try:
+                self.track_analyzer.update_from_episode(
+                    self.current_episode_frames, self.max_ghost_index, termination_reason
+                )
+            except Exception:
+                pass
             self._save_episode_run(termination_reason)
-        
-        return obs, reward, terminated, False, {}
+
+        return obs, reward, terminated, False, info
 
     def _save_episode_run(self, reason):
-        """Saves completed episode trajectory in standard ghost JSON format for replay."""
+        """Saves completed episode trajectory in standard ghost JSON format for replay & TrackAnalyzer."""
         if not self.current_episode_frames or len(self.current_episode_frames) < 15:
             self.current_episode_frames = []
             return
-            
+
         level_hash = self.current_level_hash or "UnknownLevel"
         track_runs_dir = os.path.join(self.runs_dir, level_hash)
         os.makedirs(track_runs_dir, exist_ok=True)
-        
+
         timestamp = int(time.time())
         safe_reason = re.sub(r'[^a-zA-Z0-9_-]', '_', reason)[:20]
         filename = f"run_{timestamp}_inst{self.instance_id}_rew{int(self.episode_reward)}_{safe_reason}.json"
         filepath = os.path.join(track_runs_dir, filename)
-        
+
         data = {
             "LevelHash": str(level_hash),
             "FrameCount": int(len(self.current_episode_frames)),
             "EpisodeReward": round(float(self.episode_reward), 2),
             "EpisodeSteps": int(self.steps_in_episode),
             "TerminationReason": str(reason),
-            "FurthestGhostIndex": int(self.last_ghost_index),
+            "FurthestGhostIndex": int(self.max_ghost_index),
             "Frames": self.current_episode_frames
         }
-        
+
         try:
             with open(filepath, "w", encoding="utf-8") as f:
                 json.dump(data, f, default=json_numpy_default)
         except Exception as e:
             print(f"Error saving run recording: {e}")
-            
+
         self.current_episode_frames = []
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.steps_in_episode = 0
-        
-        # Always spawn at standard starting grid
+        self.physics_paused = False
+
         spawn_index = -1
         self.last_ghost_index = 0
         self.max_ghost_index = 0
+        self.max_dist_from_start = 0.0
+        self.prev_speed = 0.0
+        self.unspawned_streak = 0
         self.last_steering = 0.0
         self.episode_reward = 0.0
         self.stuck_start_time = None
         self.current_episode_frames = []
-        
+
+        pre_spawn_count = self.last_telemetry.get('SpawnCount', 0) if self.last_telemetry else 0
+
         print(f"\n--- NEW RACE STARTING (Starting Grid | Furthest: {self.global_max_ghost_index}) ---")
         self._send_input(0.0, 0.0, 0.0, reset=True, spawn_index=spawn_index)
-        
-        # Initial startup: wait for car to spawn and load ghost data once
+
+        # 1. Initial startup: wait for car to spawn and load ghost + strategy data
         if self.last_telemetry is None or self.ghost_frames is None:
             self.telemetry_socket.settimeout(0.5)
             start_wait_true = time.time()
@@ -595,21 +777,45 @@ class ZeepkistEnv(gym.Env):
                                 self._send_input(0.0, 0.0, 0.0, request_ghost=True)
                                 if self._receive_points_from_mod(level):
                                     break
-                            else: break
-                    time.sleep(0.01)
+                            else:
+                                break
+                    time.sleep(0.02)
                 except KeyboardInterrupt:
                     print("\nReset interrupted by user.")
                     raise
             else:
                 print("Reset timed out after 30 seconds. Car may not be spawned.")
-                
-        # Flush socket so subsequent steps get fresh telemetry
+        else:
+            # 2. Verified Respawn Handshake: wait for Unity to confirm respawn at starting grid!
+            # Prevents dropped UDP resets and eliminates phantom +6,000 waypoint rewards.
+            start_pos = np.array(self.ghost_frames[0]['p'], dtype=np.float32)
+            wait_start = time.time()
+            last_retry = wait_start
+            while time.time() - wait_start < 5.0:
+                if self._receive_telemetry():
+                    t = self.last_telemetry
+                    if t.get('IsSpawned', False):
+                        cur_spawn_count = t.get('SpawnCount', 0)
+                        car_pos = np.array([t['Position']['x'], t['Position']['y'], t['Position']['z']], dtype=np.float32)
+                        dist_to_grid = float(np.linalg.norm(car_pos - start_pos))
+                        if (cur_spawn_count > pre_spawn_count) or (dist_to_grid < 5.0 and t.get('Speed', 0.0) < 2.0):
+                            break
+                # Only re-send latched reset if Unity hasn't processed it after 0.4s
+                if time.time() - last_retry > 0.40:
+                    self._send_input(0.0, 0.0, 0.0, reset=True, spawn_index=spawn_index)
+                    last_retry = time.time()
+                time.sleep(0.01)
+
+        # Flush socket so step 1 gets fresh post-spawn telemetry
         self.telemetry_socket.settimeout(0.0)
         try:
-            while True: self.telemetry_socket.recv(8192)
-        except Exception: pass
+            while True:
+                self.telemetry_socket.recv(8192)
+        except Exception:
+            pass
         self.telemetry_socket.settimeout(0.5)
 
+        self._receive_telemetry()
         return self._get_obs(), {}
 
     def save_time(self):
@@ -624,23 +830,42 @@ class ZeepkistEnv(gym.Env):
                 print(f"Error saving time file: {e}")
 
     def close(self):
+        try:
+            self.set_physics_pause(False)
+        except Exception:
+            pass
         self.save_time()
         self.telemetry_socket.close()
         self.input_socket.close()
 
     def _send_input(self, steering, brake, arms, reset=False, request_ghost=False, spawn_index=-1):
         header = struct.pack('<fffBBi', float(steering), float(brake), float(arms), 1 if reset else 0, 1 if request_ghost else 0, int(spawn_index))
-        
+
         session_delta = 0.0
         if self.initial_unity_time is not None:
             session_delta = self.current_unity_time - self.initial_unity_time
-            
+
         total_time = self.accumulated_time + session_delta
+
+        # Send visual target markers (4 lookaheads along Master Strategic Racing Line)
+        target_pts = [[0, 0, 0]] * 4
+        if self.ghost_frames and len(self.ghost_frames) > 0:
+            idxs = [
+                min(len(self.ghost_frames) - 1, self.last_ghost_index + 10),
+                min(len(self.ghost_frames) - 1, self.last_ghost_index + 25),
+                min(len(self.ghost_frames) - 1, self.last_ghost_index + 55),
+                min(len(self.ghost_frames) - 1, self.last_ghost_index + 95),
+            ]
+            target_pts = [self.ghost_frames[i]['p'] for i in idxs]
+
         input_data = {
-            "p": [[0,0,0]]*4,
+            "p": target_pts,
             "t": round(float(total_time), 1),
-            "rew": round(float(self.episode_reward), 1)
+            "rew": round(float(self.episode_reward), 1),
+            "pause": bool(self.physics_paused)
         }
         msg = header + json.dumps(input_data, default=json_numpy_default).encode('utf-8')
-        try: self.input_socket.sendto(msg, (self.host, self.input_port))
-        except Exception: pass
+        try:
+            self.input_socket.sendto(msg, (self.host, self.input_port))
+        except Exception:
+            pass
