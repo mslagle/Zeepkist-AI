@@ -113,8 +113,24 @@ def run_patched_teacher(env, cfg, patches, max_steps=12000, verbose=False):
     return False, False, max_wp, n_wps, None, "MaxSteps", obs_list, act_list
 
 
-def solve_single_track(uid):
-    author_time = launch_track(uid)
+def solve_single_track(uid, no_launch=False):
+    if no_launch:
+        import socket, struct
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(10.0)
+        s.connect(("127.0.0.1", 9092))
+        length = struct.unpack("<i", s.recv(4))[0]
+        buf = b""
+        while len(buf) < length:
+            chunk = s.recv(min(65536, length - len(buf)))
+            if not chunk:
+                break
+            buf += chunk
+        s.close()
+        author_time = float(json.loads(buf.decode("utf-8")).get("AuthorTime", 0.0))
+        print(f"[ATTACH] Attached to running '{uid}' (Author={author_time:.3f}s)", flush=True)
+    else:
+        author_time = launch_track(uid)
     os.environ["ZEEP_GHOST_CHOICE"] = "auto"
     env = ZeepkistEnv(instance_id=0)
     model = PPO.load(MODEL_PATH, device="cpu")
@@ -134,11 +150,13 @@ def solve_single_track(uid):
         ]
 
         best = None  # (score, g_choice, cfg, patches, ok, beat, obs_list, act_list, max_wp, n_wps, t_fin)
+        best_fast_unfin = None  # Best unfinished run on a ghost whose own time < author_time - 0.3s
         for g_choice in ghost_choices:
             os.environ["ZEEP_GHOST_CHOICE"] = g_choice
             env.ghost_frames = None
             for ci, cfg in enumerate(cfgs):
                 ok, t_beat, max_wp, n_wps, t_fin, reason, obs_l, act_l = run_patched_teacher(env, cfg, [], verbose=True)
+                gh_t = float(env.ghost_frames[-1].get("t", 999.0)) if env.ghost_frames else 999.0
                 prog = max_wp / max(1, n_wps)
                 if ok and t_beat:
                     score = 2000.0 - (t_fin or 999.0)
@@ -148,24 +166,33 @@ def solve_single_track(uid):
                     score = 100.0
                 else:
                     score = prog * 10.0
+                cand_tuple = (score, g_choice, cfg, [], ok, t_beat, obs_l, act_l, max_wp, n_wps, t_fin)
                 if best is None or score > best[0]:
-                    best = (score, g_choice, cfg, [], ok, t_beat, obs_l, act_l, max_wp, n_wps, t_fin)
+                    best = cand_tuple
+                # Track best unfinished candidate on a genuinely Author-beating fast ghost (auto/alt0/primary)
+                if not ok and g_choice in ("auto", "alt0", "primary") and gh_t < (author_time - 0.5):
+                    if best_fast_unfin is None or prog > (best_fast_unfin[8] / max(1, best_fast_unfin[9])):
+                        best_fast_unfin = cand_tuple
                 if ok and t_beat:
                     print(f"[INSTANT WIN] {uid} teacher beat Author on {g_choice} cfg#{ci} ({t_fin}s vs {author_time:.3f}s)!", flush=True)
                     break
             if best and best[4] and best[5]:
                 break
 
-        # 3. If best baseline didn't finish yet, run iterative crash-spot patching!
+        # 3. If best baseline didn't beat Author Time yet, patch the furthest Author-beating fast ghost!
+        if best and best[4] and not best[5] and best_fast_unfin is not None:
+            print(f"[SWITCH TO FAST GHOST] Best finish ({best[10]}s) didn't beat Author ({author_time:.3f}s). Patching fast ghost '{best_fast_unfin[1]}' from wp={best_fast_unfin[8]}/{best_fast_unfin[9]}...", flush=True)
+            best = best_fast_unfin
+
         _, best_g, best_cfg, patches, ok, t_beat, obs_l, act_l, cur_wp, n_wps, t_fin = best
         os.environ["ZEEP_GHOST_CHOICE"] = best_g
         env.ghost_frames = None
 
         patch_iters = 0
-        while not ok and patch_iters < 6:
+        while not ok and patch_iters < 10:
             patch_iters += 1
             c_wp = cur_wp
-            print(f"[PATCH ITER {patch_iters}] {uid} ({best_g}) stuck at wp={c_wp}/{n_wps}. Trying local patches...", flush=True)
+            print(f"[PATCH ITER {patch_iters}] {uid} ({best_g}) stuck at wp={c_wp}/{n_wps}. Trying local + pre-jump patches...", flush=True)
             candidates = [
                 (max(0, c_wp - 35), min(n_wps - 1, c_wp + 5), "lat", -1.6),
                 (max(0, c_wp - 35), min(n_wps - 1, c_wp + 5), "lat", +1.6),
@@ -174,6 +201,11 @@ def solve_single_track(uid):
                 (max(0, c_wp - 35), max(0, c_wp - 8), "arms", 1.0),
                 (max(0, c_wp - 35), max(0, c_wp - 8), "brake", 1.0),
                 (max(0, c_wp - 30), min(n_wps - 1, c_wp + 5), "cap", 0.35),
+                # Pre-jump takeoff window [c_wp-70 .. c_wp-25] for high-speed jumps where crash happens after airborne flight
+                (max(0, c_wp - 70), max(0, c_wp - 25), "lat", -2.0),
+                (max(0, c_wp - 70), max(0, c_wp - 25), "lat", +2.0),
+                (max(0, c_wp - 70), max(0, c_wp - 25), "arms", 1.0),
+                (max(0, c_wp - 70), max(0, c_wp - 25), "brake", 1.0),
             ]
             improved = False
             best_cand = None
@@ -229,6 +261,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("tracks", nargs="+")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--no-launch", action="store_true")
     args = parser.parse_args()
 
     results = load_results()
@@ -238,7 +271,7 @@ def main():
             continue
         print(f"\n==================== AUTO-SOLVE {uid} ====================", flush=True)
         try:
-            res = solve_single_track(uid)
+            res = solve_single_track(uid, no_launch=args.no_launch)
         except Exception as e:
             print(f"[ERROR] {uid}: {e}", flush=True)
             res = {"status": "ERROR", "error": str(e)}

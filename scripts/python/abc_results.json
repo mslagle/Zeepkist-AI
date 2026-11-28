@@ -31,9 +31,9 @@
   },
   "ea6": {
     "status": "NEEDS_TUNING",
-    "time": 49.553,
+    "time": null,
     "author": 46.04906,
-    "reason": "Finished"
+    "reason": "stuck_wp_672_821"
   },
   "ea7": {
     "status": "BEATEN",
@@ -51,25 +51,25 @@
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 51.38296,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_886_913"
   },
   "ea10": {
     "status": "NEEDS_TUNING",
-    "time": 73.551,
+    "time": null,
     "author": 71.43799,
-    "reason": "Finished"
+    "reason": "Crashed: Gameplay_Crashed"
   },
   "ea11": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 22.44055,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_339_403"
   },
   "ea12": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 47.40179,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_709_800"
   },
   "ea13": {
     "status": "NEEDS_TUNING",
@@ -81,7 +81,7 @@
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 42.89752,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_645_735"
   },
   "ea15": {
     "status": "BEATEN",
@@ -90,22 +90,22 @@
     "method": "dagger_r0_alt3"
   },
   "ea16": {
-    "status": "NEEDS_TUNING",
-    "time": null,
+    "status": "BEATEN",
+    "time": 35.868,
     "author": 36.98073,
-    "reason": "teacher_incomplete"
+    "method": "zero_shot_nn"
   },
   "ea17": {
     "status": "NEEDS_TUNING",
-    "time": 39.143,
+    "time": null,
     "author": 38.90056,
-    "reason": "Finished"
+    "reason": "stuck_wp_502_696"
   },
   "ea18": {
     "status": "NEEDS_TUNING",
-    "time": null,
+    "time": 47.618,
     "author": 43.8778,
-    "reason": "teacher_incomplete"
+    "reason": "Finished"
   },
   "ea19": {
     "status": "NEEDS_TUNING",
@@ -183,7 +183,7 @@
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 21.86164,
-    "reason": "Stuck (Speed < 2.5 for 6s)"
+    "reason": "stuck_wp_170_335"
   },
   "eac2": {
     "status": "NEEDS_TUNING",

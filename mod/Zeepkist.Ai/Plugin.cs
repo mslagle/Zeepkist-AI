@@ -70,6 +70,7 @@ namespace Zeepkist.Ai
         private static float lastFrozenReward = 0f;
         private static volatile bool pendingReset = false;
         private static volatile bool isPhysicsPaused = false;
+        private static volatile string pendingTrackLoad = null;
         private static int spawnCount = 0;
 
         private static GtrClient.GtrClient gtrClient;
@@ -623,6 +624,10 @@ namespace Zeepkist.Ai
                                     lock (targetLock) { latestTargetPositions = data.p; }
                                     CurrentInput.TrainingTime = data.t;
                                     isPhysicsPaused = data.pause;
+                                    if (!string.IsNullOrEmpty(data.track))
+                                    {
+                                        pendingTrackLoad = data.track;
+                                    }
                                     if (!isRewardFrozen)
                                     {
                                         CurrentInput.Reward = data.rew;
@@ -673,6 +678,23 @@ namespace Zeepkist.Ai
                 else if (GameSpeed.Value == 2.0f) GameSpeed.Value = 3.0f;
                 else GameSpeed.Value = 1.0f;
                 Logger.LogInfo($"[AI_DEBUG] GAME SPEED: {GameSpeed.Value}x");
+            }
+
+            if (pendingTrackLoad != null) {
+                string nextTrack = pendingTrackLoad;
+                pendingTrackLoad = null;
+                isPhysicsPaused = false;
+                Time.timeScale = 1.0f;
+                lock (ghostLock) {
+                    currentGhostBinary = null;
+                    ghostLoaded = false;
+                    ghostReady = false;
+                }
+                cachedFrames = null;
+                cachedAltGhosts = null;
+                cachedHash = "";
+                Logger.LogInfo($"[AI_SWITCH] Switching in-game track to '{nextTrack}' via UDP command...");
+                StartCoroutine(AutoLoadTrackCoroutine(nextTrack));
             }
 
             if (EnableAi.Value) {
@@ -1286,7 +1308,7 @@ namespace Zeepkist.Ai
         }
     }
 
-    public class JsonInputData { public float[][] p; public float t; public float rew; public bool pause; }
+    public class JsonInputData { public float[][] p; public float t; public float rew; public bool pause; public string track; }
 
     public class UnityMainThreadDispatcher : MonoBehaviour {
         private static readonly Queue<Action> _executionQueue = new Queue<Action>();

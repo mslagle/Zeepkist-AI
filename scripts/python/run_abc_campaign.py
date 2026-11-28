@@ -35,34 +35,63 @@ def save_results(res):
         json.dump(res, f, indent=2)
 
 
+def _show_zeepkist_window():
+    """Finds UnityWndClass top-level window for Zeepkist and ensures it is visible at (40, 40, 960x540)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(hwnd, lparam):
+            cls = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls, 256)
+            if cls.value == "UnityWndClass":
+                user32.ShowWindow(hwnd, 5)  # SW_SHOW
+                user32.MoveWindow(hwnd, 40, 40, 960, 540, True)
+            return True
+        user32.EnumWindows(EnumWindowsProc(cb), 0)
+    except Exception:
+        pass
+
+
+def _send_udp_track_switch(uid, in_port=9091):
+    """Sends a UDP command on port 9091 telling Plugin.cs to switch tracks in-game without restarting Zeepkist."""
+    payload = json.dumps({"p": None, "t": 0.0, "rew": 0.0, "pause": False, "track": uid}).encode("utf-8")
+    header = struct.pack("<fffBBi", 0.0, 0.0, 0.0, 0, 0, len(payload))
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.sendto(header + payload, ("127.0.0.1", in_port))
+    finally:
+        sock.close()
+
+
+def _is_zeepkist_running():
+    try:
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", "(Get-Process -Name 'Zeepkist' -ErrorAction SilentlyContinue).Count"],
+            stderr=subprocess.DEVNULL,
+        ).decode().strip()
+        return int(out) > 0 if out.isdigit() else False
+    except Exception:
+        return False
+
+
 def launch_track(uid, wait_timeout=45.0):
-    # Stop existing Zeepkist
-    subprocess.run(
-        ["powershell", "-Command", "Stop-Process -Name 'Zeepkist' -Force -ErrorAction SilentlyContinue"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    time.sleep(1.5)
-    args = [
-        GAME_EXE,
-        "-screen-fullscreen", "0",
-        "-screen-width", "960",
-        "-screen-height", "540",
-        "-popupwindow",
-        "-windowed",
-        "-winX", "40",
-        "-winY", "40",
-        "-winW", "960",
-        "-winH", "540",
-        "-aiPortOffset", "0",
-        "-autoTrack", uid,
-    ]
-    arg_str = " ".join(args[1:])
-    ps_cmd = f"Start-Process -FilePath '{GAME_EXE}' -ArgumentList '{arg_str}' -WorkingDirectory '{os.path.dirname(GAME_EXE)}' -WindowStyle Normal"
-    subprocess.Popen(["powershell", "-NoProfile", "-Command", ps_cmd])
+    if _is_zeepkist_running():
+        print(f"[SWITCH] Zeepkist already running! Sending in-game UDP track switch to '{uid}'...", flush=True)
+        _send_udp_track_switch(uid)
+        time.sleep(2.0)
+    else:
+        launcher = r"m:\Code\ZeepkistAi\scripts\launch_instances.ps1"
+        subprocess.run(
+            [
+                "powershell", "-ExecutionPolicy", "Bypass", "-Command",
+                f"& '{launcher}' -Instances 1 -Track '{uid}' -RebuildMod:$false",
+            ],
+        )
     t0 = time.time()
     while time.time() - t0 < wait_timeout:
-        time.sleep(1.5)
+        time.sleep(1.2)
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(2.0)
