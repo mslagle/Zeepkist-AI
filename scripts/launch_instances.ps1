@@ -24,14 +24,22 @@ Start-Sleep -Seconds 1
 # 2. Ensure steam_appid.txt exists
 "1440670" | Set-Content -Path $AppIdFile -Encoding ASCII -NoNewline
 
-# 3. Configure Windows Registry for Windowed Mode
-Write-Host "`n[2/5] Setting Unity Registry to Windowed Mode (${WindowWidth}x${WindowHeight})..." -ForegroundColor Yellow
+# 3. Configure Windows Registry for Display Mode
 $regPath = "HKCU:\Software\Steelpan Interactive\Zeepkist"
-if (Test-Path $regPath) {
-    Set-ItemProperty -Path $regPath -Name "Screenmanager Fullscreen mode_h3630240806" -Value 3 -ErrorAction SilentlyContinue
-    Set-ItemProperty -Path $regPath -Name "Screenmanager Resolution Use Native_h1405027254" -Value 0 -ErrorAction SilentlyContinue
-    Set-ItemProperty -Path $regPath -Name "Screenmanager Resolution Width_h182942802" -Value $WindowWidth -ErrorAction SilentlyContinue
-    Set-ItemProperty -Path $regPath -Name "Screenmanager Resolution Height_h2627697771" -Value $WindowHeight -ErrorAction SilentlyContinue
+if ($Instances -eq 1) {
+    Write-Host "`n[2/5] Setting Unity Registry to Normal Fullscreen Mode (single instance)..." -ForegroundColor Yellow
+    if (Test-Path $regPath) {
+        Set-ItemProperty -Path $regPath -Name "Screenmanager Fullscreen mode_h3630240806" -Value 1 -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $regPath -Name "Screenmanager Resolution Use Native_h1405027254" -Value 1 -ErrorAction SilentlyContinue
+    }
+} else {
+    Write-Host "`n[2/5] Setting Unity Registry to Windowed Mode (${WindowWidth}x${WindowHeight})..." -ForegroundColor Yellow
+    if (Test-Path $regPath) {
+        Set-ItemProperty -Path $regPath -Name "Screenmanager Fullscreen mode_h3630240806" -Value 3 -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $regPath -Name "Screenmanager Resolution Use Native_h1405027254" -Value 0 -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $regPath -Name "Screenmanager Resolution Width_h182942802" -Value $WindowWidth -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $regPath -Name "Screenmanager Resolution Height_h2627697771" -Value $WindowHeight -ErrorAction SilentlyContinue
+    }
 }
 
 # 4. Rebuild C# Mod if requested
@@ -70,9 +78,13 @@ for ($i = 0; $i -lt $Instances; $i++) {
     $posX = ($i % 2) * ($WindowWidth + 25) + 40
     $posY = [math]::Floor($i / 2) * ($WindowHeight + 50) + 40
 
-    $launchArgs = "-screen-fullscreen 0 -screen-width $WindowWidth -screen-height $WindowHeight -popupwindow -windowed -winX $posX -winY $posY -winW $WindowWidth -winH $WindowHeight -aiPortOffset $portOffset -autoTrack $Track"
-
-    Write-Host "  -> Launching Instance #$i (Ports: Telem=$telemPort, In=$inPort, Pts=$ptsPort) at Pos ($posX, $posY)" -ForegroundColor Green
+    if ($Instances -eq 1) {
+        $launchArgs = "-screen-fullscreen 1 -aiPortOffset $portOffset -autoTrack $Track"
+        Write-Host "  -> Launching Instance #$i (Ports: Telem=$telemPort, In=$inPort, Pts=$ptsPort) in Normal Fullscreen Mode" -ForegroundColor Green
+    } else {
+        $launchArgs = "-screen-fullscreen 0 -screen-width $WindowWidth -screen-height $WindowHeight -popupwindow -windowed -winX $posX -winY $posY -winW $WindowWidth -winH $WindowHeight -aiPortOffset $portOffset -autoTrack $Track"
+        Write-Host "  -> Launching Instance #$i (Ports: Telem=$telemPort, In=$inPort, Pts=$ptsPort) at Pos ($posX, $posY)" -ForegroundColor Green
+    }
     $proc = Start-Process -FilePath $GamePath -ArgumentList $launchArgs -PassThru
     $processes += @{ Process = $proc; Index = $i; X = $posX; Y = $posY; W = $WindowWidth; H = $WindowHeight }
     
@@ -99,20 +111,23 @@ for ($i = 0; $i -lt $Instances; $i++) {
     }
 }
 
-# Snap windows to exact positions and rename titles for OBS
-Write-Host "`n[5/5] Snapping windows into side-by-side grid & setting window titles..." -ForegroundColor Yellow
-for ($step = 0; $step -lt 6; $step++) {
-    Start-Sleep -Seconds 1
-    foreach ($item in $processes) {
-        try {
-            $p = Get-Process -Id $item.Process.Id -ErrorAction SilentlyContinue
-            if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
-                [Win32]::SetWindowText($p.MainWindowHandle, "Zeepkist #$($item.Index + 1)")
-                [Win32]::MoveWindow($p.MainWindowHandle, $item.X, $item.Y, $item.W, $item.H, $true)
-            }
-        } catch { }
+if ($Instances -gt 1) {
+    # Snap windows to exact positions and rename titles for OBS
+    Write-Host "`n[5/5] Snapping windows into side-by-side grid & setting window titles..." -ForegroundColor Yellow
+    for ($step = 0; $step -lt 6; $step++) {
+        Start-Sleep -Seconds 1
+        foreach ($item in $processes) {
+            try {
+                $p = Get-Process -Id $item.Process.Id -ErrorAction SilentlyContinue
+                if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
+                    [Win32]::SetWindowText($p.MainWindowHandle, "Zeepkist #$($item.Index + 1)")
+                    [Win32]::MoveWindow($p.MainWindowHandle, $item.X, $item.Y, $item.W, $item.H, $true)
+                }
+            } catch { }
+        }
     }
+    Write-Host "`nAll $Instances instances configured in side-by-side windowed mode (${WindowWidth}x${WindowHeight})! Track: '$Track'." -ForegroundColor Cyan
+} else {
+    Write-Host "`nSingle instance launched in Normal Fullscreen mode! Track: '$Track'." -ForegroundColor Cyan
 }
-
-Write-Host "`nAll $Instances instances configured in side-by-side windowed mode (${WindowWidth}x${WindowHeight})! Track: '$Track'." -ForegroundColor Cyan
 Write-Host "You can now run 'python scripts/python/train.py --instances $Instances' in M:\Code\ZeepkistAi" -ForegroundColor Green

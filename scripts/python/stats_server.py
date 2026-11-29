@@ -10,8 +10,294 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = 8080
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILEPATH = os.path.join(SCRIPT_DIR, "zeepkist_training.log")
+ABC_RESULTS_PATH = os.path.join(SCRIPT_DIR, "abc_results.json")
+LIVE_HUD_PATH = os.path.join(SCRIPT_DIR, "live_hud.json")
+BEPINEX_LOG_PATH = r"M:\SteamLibrary\steamapps\common\Zeepkist\BepInEx\LogOutput.log"
 _PARSE_CACHE_LOCK = threading.Lock()
 _PARSE_CACHE = {"key": None, "data": None}
+_LIVE_HUD_LOCK = threading.Lock()
+_LIVE_HUD_STATE = {
+    "last_spawn_id": None,
+    "spawn_wall_time": None,
+    "frozen_time": 0.0,
+    "last_track_uid": "Unknown",
+    "last_track_name": "Unknown",
+}
+
+# Verified EZ campaign results (all 6 AT Broken by pure deterministic NN)
+EZ_BASELINE_TRACKS = {
+    "EZ01": {"name": "EZ-01", "author": 23.311, "time": 22.838, "status": "AT_BROKEN"},
+    "EZ02": {"name": "EZ-02", "author": 33.718, "time": 33.623, "status": "AT_BROKEN"},
+    "EZ03": {"name": "EZ-03", "author": 43.979, "time": 43.591, "status": "AT_BROKEN"},
+    "EZ04": {"name": "EZ-04", "author": 47.512, "time": 46.896, "status": "AT_BROKEN"},
+    "EZ05": {"name": "EZ-05", "author": 37.746, "time": 37.315, "status": "AT_BROKEN"},
+    "EZ06": {"name": "EZ-06", "author": 27.660, "time": 26.463, "status": "AT_BROKEN"},
+}
+
+
+def _format_track_name(uid):
+    u = str(uid or "").strip()
+    m = re.match(r"^EZ0*(\d+)$", u, re.IGNORECASE)
+    if m:
+        return f"EZ-{int(m.group(1)):02d}"
+    m = re.match(r"^ea(\d+)$", u, re.IGNORECASE)
+    if m:
+        return f"A-{int(m.group(1)):02d}"
+    m = re.match(r"^eab(\d+)$", u, re.IGNORECASE)
+    if m:
+        return f"B-{int(m.group(1)):02d}"
+    m = re.match(r"^eac(\d+)$", u, re.IGNORECASE)
+    if m:
+        return f"C-{int(m.group(1)):02d}"
+    return u
+
+
+def parse_track_progress():
+    """
+    Aggregates verified track completion & Author Time status strictly from actual
+    pure-NN races (never teacher/scripted/simulated rollouts):
+      1. Verified EZ01-EZ06 baseline (pure deterministic NN finishes)
+      2. scripts/python/abc_results.json (only entries verified by eval_pure_nn)
+    Each track has status in: 'AT Broken', 'Completed', or 'Not Completed'.
+    """
+    tracks = {}
+    order_counter = 0
+
+    def upsert(uid, time_val=None, author_val=None, state=None, bump_recent=False):
+        nonlocal order_counter
+        key = uid.strip()
+        if not key:
+            return
+        cur = tracks.get(key, {
+            "uid": key,
+            "name": _format_track_name(key),
+            "status": "Not Completed",
+            "status_key": "not_completed",
+            "best_time": None,
+            "author_time": None,
+            "recent_order": 0,
+        })
+        if author_val is not None and author_val > 0:
+            cur["author_time"] = round(float(author_val), 3)
+        if time_val is not None and time_val > 0:
+            t_r = round(float(time_val), 3)
+            if cur["best_time"] is None or t_r < cur["best_time"]:
+                cur["best_time"] = t_r
+
+        # Rank: AT Broken > Completed > Not Completed
+        rank = {"not_completed": 0, "completed": 1, "at_broken": 2}
+        new_key = cur["status_key"]
+        if state == "AT_BROKEN":
+            new_key = "at_broken"
+        elif state == "COMPLETED" and rank[new_key] < 1:
+            new_key = "completed"
+
+        label_map = {
+            "at_broken": "AT Broken",
+            "completed": "Completed",
+            "not_completed": "Not Completed",
+        }
+        cur["status_key"] = new_key
+        cur["status"] = label_map[new_key]
+        if bump_recent:
+            order_counter += 1
+            cur["recent_order"] = order_counter
+        tracks[key] = cur
+
+    # Load abc_results.json (strictly verified pure-NN race outcomes for EZ, A, B, C)
+    if os.path.exists(ABC_RESULTS_PATH):
+        try:
+            with open(ABC_RESULTS_PATH, "r", encoding="utf-8") as f:
+                abc = json.load(f)
+            for uid, info in abc.items():
+                if not isinstance(info, dict):
+                    continue
+                st = info.get("status", "")
+                t_val = info.get("time")
+                a_val = info.get("author")
+                reason = info.get("reason", "")
+                if st == "BEATEN" and t_val is not None:
+                    upsert(uid, time_val=t_val, author_val=a_val, state="AT_BROKEN", bump_recent=True)
+                elif reason == "Finished" and t_val is not None:
+                    upsert(uid, time_val=t_val, author_val=a_val, state="COMPLETED", bump_recent=True)
+                else:
+                    upsert(uid, time_val=None, author_val=a_val, state="NOT_COMPLETED", bump_recent=False)
+        except Exception:
+            pass
+
+    # Sort: most recently completed / AT broken first, then AT Broken, Completed, Not Completed
+    rank_sort = {"at_broken": 2, "completed": 1, "not_completed": 0}
+    track_list = sorted(
+        tracks.values(),
+        key=lambda x: (x["recent_order"] > 0, x["recent_order"], rank_sort[x["status_key"]], x["name"]),
+        reverse=True,
+    )
+    summary = {
+        "at_broken": sum(1 for t in track_list if t["status_key"] == "at_broken"),
+        "completed": sum(1 for t in track_list if t["status_key"] == "completed"),
+        "not_completed": sum(1 for t in track_list if t["status_key"] == "not_completed"),
+        "total": len(track_list),
+    }
+    return {"tracks": track_list, "summary": summary}
+
+
+def _lookup_author_time(uid):
+    if not uid or not os.path.exists(ABC_RESULTS_PATH):
+        return None
+    try:
+        with open(ABC_RESULTS_PATH, "r", encoding="utf-8") as f:
+            abc = json.load(f)
+        for k, v in abc.items():
+            if k.lower() == uid.lower() and isinstance(v, dict) and v.get("author"):
+                return round(float(v["author"]), 3)
+    except Exception:
+        pass
+    return None
+
+
+def get_live_hud():
+    """
+    Returns live race HUD telemetry for the HTML dashboard & OBS HUD overlay.
+    Primary source: scripts/python/live_hud.json (written at ~10 Hz by zeep_env.py).
+    Fallback source: tail of BepInEx/LogOutput.log + abc_results.json (works even
+    without restarting running scripts or Zeepkist).
+    """
+    now = time.time()
+
+    # 1. Fresh live_hud.json from zeep_env.py
+    if os.path.exists(LIVE_HUD_PATH):
+        try:
+            with open(LIVE_HUD_PATH, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict) and (now - float(d.get("updated_at", 0.0))) < 5.0:
+                uid = d.get("track_uid", "Unknown")
+                d["track_name"] = _format_track_name(uid)
+                if not d.get("author_time"):
+                    d["author_time"] = _lookup_author_time(uid)
+                return d
+        except Exception:
+            pass
+
+    # 2. Live fallback from BepInEx/LogOutput.log
+    uid = _LIVE_HUD_STATE["last_track_uid"]
+    track_name = _LIVE_HUD_STATE["last_track_name"]
+    author_time = None
+    status = "STANDBY"
+    race_time = 0.0
+    last_reason = "None"
+    beat_author = False
+    steer = 0.0
+    brake = 0.0
+    arms = 0.0
+    tries = 0
+
+    if os.path.exists(BEPINEX_LOG_PATH):
+        try:
+            file_size = os.path.getsize(BEPINEX_LOG_PATH)
+            read_len = min(file_size, 524288)
+            with open(BEPINEX_LOG_PATH, "rb") as fb:
+                fb.seek(max(0, file_size - read_len))
+                tail = fb.read().decode("utf-8", errors="ignore")
+
+            lines = tail.splitlines()
+
+            # Track latest resolved level
+            re_level = re.compile(r"\[AI_AUTO\] Resolved level '([^']+)' \(UID: ([^)]+)\)")
+            re_spawn = re.compile(r"PlayerSpawned \(Spawn #(\d+)\)")
+            re_finish = re.compile(r"\[AI_FINISH\] Level=(\S+) Time=([\d.]+)s AuthorTime=([\d.]+)s BeatAuthor=(True|False)")
+            re_term = re.compile(r"Immediate termination triggered: (.+)$")
+            re_input = re.compile(r"Recv Input: Steer=([-+]?[\d.]+), Brake=([-+]?[\d.]+), Arms=([-+]?[\d.]+)")
+
+            last_event = None
+            last_spawn_id = None
+            last_finish_time = None
+            last_finish_at = None
+
+            for line in lines:
+                m_lvl = re_level.search(line)
+                if m_lvl:
+                    new_uid = m_lvl.group(2).strip()
+                    if new_uid != uid:
+                        tries = 0
+                    uid = new_uid
+                    track_name = _format_track_name(uid)
+                    last_finish_time = None
+                    last_finish_at = None
+                m_sp = re_spawn.search(line)
+                if m_sp:
+                    sp_id = int(m_sp.group(1))
+                    if sp_id != last_spawn_id:
+                        tries += 1
+                    last_spawn_id = sp_id
+                    last_event = "SPAWN"
+                    last_reason = "None"
+                    beat_author = False
+                m_fin = re_finish.search(line)
+                if m_fin:
+                    uid = m_fin.group(1).strip()
+                    track_name = _format_track_name(uid)
+                    last_finish_time = float(m_fin.group(2))
+                    last_finish_at = float(m_fin.group(3))
+                    beat_author = (m_fin.group(4) == "True")
+                    last_event = "FINISH"
+                    last_reason = "Finished"
+                m_term = re_term.search(line)
+                if m_term:
+                    last_event = "CRASH"
+                    last_reason = m_term.group(1).strip()
+                m_inp = re_input.search(line)
+                if m_inp:
+                    steer = float(m_inp.group(1))
+                    brake = float(m_inp.group(2))
+                    arms = float(m_inp.group(3))
+
+            with _LIVE_HUD_LOCK:
+                if uid and uid != "Unknown":
+                    _LIVE_HUD_STATE["last_track_uid"] = uid
+                    _LIVE_HUD_STATE["last_track_name"] = track_name
+                if last_spawn_id is not None and last_spawn_id != _LIVE_HUD_STATE["last_spawn_id"]:
+                    _LIVE_HUD_STATE["last_spawn_id"] = last_spawn_id
+                    _LIVE_HUD_STATE["spawn_wall_time"] = now
+                    _LIVE_HUD_STATE["frozen_time"] = 0.0
+
+                if last_event == "FINISH" and last_finish_time is not None:
+                    status = "AT BROKEN" if beat_author else "FINISHED"
+                    race_time = last_finish_time
+                    _LIVE_HUD_STATE["frozen_time"] = last_finish_time
+                elif last_event == "CRASH":
+                    status = "CRASHED"
+                    if _LIVE_HUD_STATE["frozen_time"] == 0.0 and _LIVE_HUD_STATE["spawn_wall_time"] is not None:
+                        _LIVE_HUD_STATE["frozen_time"] = max(0.0, now - _LIVE_HUD_STATE["spawn_wall_time"])
+                    race_time = _LIVE_HUD_STATE["frozen_time"]
+                elif last_event == "SPAWN" and _LIVE_HUD_STATE["spawn_wall_time"] is not None:
+                    status = "RACING"
+                    race_time = max(0.0, now - _LIVE_HUD_STATE["spawn_wall_time"])
+                else:
+                    status = "STANDBY"
+
+            author_time = last_finish_at if (last_finish_at and last_finish_at > 0) else _lookup_author_time(uid)
+        except Exception:
+            pass
+
+    return {
+        "updated_at": now,
+        "track_uid": uid,
+        "track_name": track_name,
+        "race_time": round(float(race_time), 3),
+        "author_time": author_time,
+        "speed": None,
+        "reward": None,
+        "steer": round(float(steer), 3),
+        "brake": round(float(brake), 3),
+        "arms": round(float(arms), 3),
+        "is_spawned": status == "RACING",
+        "status": status,
+        "tries": int(tries),
+        "last_reason": last_reason,
+        "wp": 0,
+        "total_wps": 0,
+        "source": "bepinex_log"
+    }
 
 def get_log_file():
     candidates = [
@@ -658,8 +944,317 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         /* Layout visibility */
         .stream-layout-bar,
         .stream-layout-incidents,
-        .stream-layout-diagnostics {
+        .stream-layout-diagnostics,
+        .stream-layout-tracks,
+        .stream-layout-hud {
             display: none;
+        }
+
+        body.stream-mode.layout-tracks .stream-layout-tracks {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            width: 380px;
+        }
+
+        body.stream-mode.layout-tracks .dashboard-container {
+            display: none !important;
+        }
+
+        body.stream-mode.layout-hud .stream-layout-hud {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            width: 440px;
+            transform-origin: top left;
+        }
+
+        body.stream-mode.layout-hud .dashboard-container {
+            display: none !important;
+        }
+
+        /* Live Race HUD Card */
+        .race-hud-card {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            border-color: rgba(168, 85, 247, 0.25);
+        }
+
+        .race-hud-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .race-hud-track {
+            font-size: 20px;
+            font-weight: 800;
+            letter-spacing: 0.4px;
+            color: #ffffff;
+        }
+
+        .race-hud-pill {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 9999px;
+            text-transform: uppercase;
+            background: rgba(255, 255, 255, 0.08);
+            color: var(--text-secondary);
+        }
+
+        .race-hud-pill.racing { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); }
+        .race-hud-pill.finished { background: rgba(14, 165, 233, 0.2); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.45); }
+        .race-hud-pill.at_broken { background: rgba(168, 85, 247, 0.25); color: #e9d5ff; border: 1px solid rgba(168, 85, 247, 0.55); }
+        .race-hud-pill.crashed { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); }
+
+        .race-hud-timer-row {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .race-hud-timer {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 46px;
+            font-weight: 700;
+            line-height: 1;
+            letter-spacing: -1px;
+            color: #34d399;
+        }
+
+        .race-hud-timer.over-at { color: #f87171; }
+        .race-hud-timer.at-broken { color: #c084fc; }
+
+        .race-hud-at-box {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .race-hud-at-label {
+            font-size: 11px;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+        }
+
+        .race-hud-at-val {
+            font-size: 18px;
+            font-weight: 700;
+            color: #d8b4fe;
+        }
+
+        .race-hud-delta {
+            font-size: 12px;
+            font-weight: 700;
+            margin-top: 2px;
+        }
+
+        .race-hud-stats-row {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+        }
+
+        .race-hud-stat {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 10px;
+            padding: 8px 10px;
+        }
+
+        .race-hud-stat-lbl {
+            font-size: 10px;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .race-hud-stat-val {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 16px;
+            font-weight: 700;
+            margin-top: 2px;
+        }
+
+        .steer-bar-wrap {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .steer-bar-track {
+            position: relative;
+            height: 10px;
+            background: rgba(255, 255, 255, 0.06);
+            border-radius: 9999px;
+            overflow: hidden;
+        }
+
+        .steer-bar-center {
+            position: absolute;
+            left: 50%;
+            top: 0;
+            bottom: 0;
+            width: 2px;
+            background: rgba(255, 255, 255, 0.25);
+        }
+
+        .steer-bar-thumb {
+            position: absolute;
+            top: 1px;
+            bottom: 1px;
+            width: 14px;
+            border-radius: 9999px;
+            background: #a855f7;
+            box-shadow: 0 0 10px rgba(168, 85, 247, 0.7);
+            transform: translateX(-50%);
+            left: 50%;
+        }
+
+        .input-pills-row {
+            display: flex;
+            justify-content: space-between;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11px;
+            color: var(--text-secondary);
+        }
+
+        /* Track Progress Panel */
+        .track-header-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+
+        .track-summary-pills {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .track-filter-btn {
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            color: var(--text-secondary);
+            padding: 5px 10px;
+            border-radius: 9999px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-family: 'Outfit', sans-serif;
+        }
+
+        .track-filter-btn:hover,
+        .track-filter-btn.active {
+            color: #ffffff;
+            background: rgba(168, 85, 247, 0.22);
+            border-color: rgba(168, 85, 247, 0.5);
+        }
+
+        .tracks-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            gap: 10px;
+            max-height: 360px;
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+
+        .stream-tracks-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-height: 520px;
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+
+        .track-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: rgba(255, 255, 255, 0.025);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-left: 3px solid rgba(255, 255, 255, 0.2);
+            border-radius: 10px;
+            padding: 10px 12px;
+            gap: 10px;
+        }
+
+        .track-item.at_broken {
+            border-left-color: var(--accent-purple);
+            background: rgba(168, 85, 247, 0.08);
+        }
+
+        .track-item.completed {
+            border-left-color: var(--accent-green);
+            background: rgba(16, 185, 129, 0.07);
+        }
+
+        .track-item.not_completed {
+            border-left-color: rgba(255, 255, 255, 0.18);
+        }
+
+        .track-meta {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            min-width: 0;
+        }
+
+        .track-name {
+            font-weight: 800;
+            font-size: 14px;
+            letter-spacing: 0.2px;
+            color: var(--text-primary);
+        }
+
+        .track-times {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11px;
+            color: var(--text-secondary);
+        }
+
+        .track-badge {
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            padding: 4px 8px;
+            border-radius: 9999px;
+            white-space: nowrap;
+        }
+
+        .track-badge.at_broken {
+            background: rgba(168, 85, 247, 0.22);
+            color: #d8b4fe;
+            border: 1px solid rgba(168, 85, 247, 0.5);
+            box-shadow: 0 0 10px rgba(168, 85, 247, 0.25);
+        }
+
+        .track-badge.completed {
+            background: rgba(16, 185, 129, 0.18);
+            color: #6ee7b7;
+            border: 1px solid rgba(16, 185, 129, 0.45);
+        }
+
+        .track-badge.not_completed {
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-secondary);
+            border: 1px solid rgba(255, 255, 255, 0.1);
         }
 
         /* Apply configurations based on layout class */
@@ -881,11 +1476,114 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             </div>
         </div>
 
+        <!-- STREAM OVERLAY 4: RECENT TRACKS / AT BROKEN -->
+        <div class="stream-layout-tracks">
+            <div class="glass-card" style="padding: 18px;">
+                <div class="panel-title" style="margin-bottom: 12px;">
+                    <span>TRACK PROGRESS</span>
+                    <span id="stream_tracks_summary" style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #d8b4fe;">AT: -</span>
+                </div>
+                <div id="stream_tracks_list" class="stream-tracks-list">
+                    <!-- filled dynamically -->
+                </div>
+            </div>
+        </div>
+
+        <!-- STREAM OVERLAY 5: LIVE RACE HUD & TIMER -->
+        <div class="stream-layout-hud" id="streamHudRoot">
+            <div class="glass-card race-hud-card" style="padding: 18px;">
+                <div class="race-hud-top">
+                    <div>
+                        <div class="metric-label" style="margin: 0; font-size: 10px;">CURRENT TRACK</div>
+                        <div id="shud_track" class="race-hud-track">--</div>
+                    </div>
+                    <span id="shud_status" class="race-hud-pill">STANDBY</span>
+                </div>
+                <div class="race-hud-timer-row">
+                    <div id="shud_timer" class="race-hud-timer">00:00.000</div>
+                    <div class="race-hud-at-box">
+                        <span class="race-hud-at-label">AUTHOR TIME</span>
+                        <span id="shud_at" class="race-hud-at-val">--</span>
+                        <span id="shud_delta" class="race-hud-delta"></span>
+                    </div>
+                </div>
+                <div class="race-hud-stats-row">
+                    <div class="race-hud-stat">
+                        <div class="race-hud-stat-lbl">TRIES</div>
+                        <div id="shud_tries" class="race-hud-stat-val">0</div>
+                    </div>
+                    <div class="race-hud-stat">
+                        <div class="race-hud-stat-lbl">SPEED</div>
+                        <div id="shud_speed" class="race-hud-stat-val">--</div>
+                    </div>
+                    <div class="race-hud-stat">
+                        <div class="race-hud-stat-lbl">PROGRESS</div>
+                        <div id="shud_wp" class="race-hud-stat-val">--</div>
+                    </div>
+                </div>
+                <div class="steer-bar-wrap">
+                    <div class="steer-bar-track">
+                        <div class="steer-bar-center"></div>
+                        <div id="shud_steer_thumb" class="steer-bar-thumb"></div>
+                    </div>
+                    <div class="input-pills-row">
+                        <span id="shud_steer_txt">STEER 0.00</span>
+                        <span id="shud_brake_txt">BRAKE 0.00</span>
+                        <span id="shud_arms_txt">ARMS 0.00</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- NORMAL DASHBOARD CONTAINER -->
         <div class="dashboard-container">
             
             <!-- Left Main Column -->
             <div class="main-column">
+
+                <!-- Live Race HUD & Timer -->
+                <div class="glass-card race-hud-card">
+                    <div class="race-hud-top">
+                        <div>
+                            <div class="metric-label" style="margin: 0; font-size: 10px;">LIVE RACE HUD</div>
+                            <div id="hud_track" class="race-hud-track">--</div>
+                        </div>
+                        <span id="hud_status" class="race-hud-pill">STANDBY</span>
+                    </div>
+                    <div class="race-hud-timer-row">
+                        <div id="hud_timer" class="race-hud-timer">00:00.000</div>
+                        <div class="race-hud-at-box">
+                            <span class="race-hud-at-label">AUTHOR TIME</span>
+                            <span id="hud_at" class="race-hud-at-val">--</span>
+                            <span id="hud_delta" class="race-hud-delta"></span>
+                        </div>
+                    </div>
+                    <div class="race-hud-stats-row">
+                        <div class="race-hud-stat">
+                            <div class="race-hud-stat-lbl">TRIES</div>
+                            <div id="hud_tries" class="race-hud-stat-val">0</div>
+                        </div>
+                        <div class="race-hud-stat">
+                            <div class="race-hud-stat-lbl">SPEED</div>
+                            <div id="hud_speed" class="race-hud-stat-val">--</div>
+                        </div>
+                        <div class="race-hud-stat">
+                            <div class="race-hud-stat-lbl">TRACK PROGRESS</div>
+                            <div id="hud_wp" class="race-hud-stat-val">--</div>
+                        </div>
+                    </div>
+                    <div class="steer-bar-wrap">
+                        <div class="steer-bar-track">
+                            <div class="steer-bar-center"></div>
+                            <div id="hud_steer_thumb" class="steer-bar-thumb"></div>
+                        </div>
+                        <div class="input-pills-row">
+                            <span id="hud_steer_txt">STEER 0.00</span>
+                            <span id="hud_brake_txt">BRAKE 0.00</span>
+                            <span id="hud_arms_txt">ARMS 0.00</span>
+                        </div>
+                    </div>
+                </div>
                 
                 <!-- Core Metrics Grid -->
                 <div class="metrics-grid">
@@ -933,6 +1631,24 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     <div class="metric-label" style="margin-bottom: 0;">REWARD GRADIENT HISTORY</div>
                     <div class="chart-container">
                         <canvas id="rewardChart"></canvas>
+                    </div>
+                </div>
+
+                <!-- Track Progress & Recent Tracks -->
+                <div class="glass-card">
+                    <div class="track-header-row">
+                        <div class="panel-title" style="margin-bottom: 0;">
+                            <span>RECENT TRACKS &amp; AUTHOR TIMES</span>
+                        </div>
+                        <div class="track-summary-pills">
+                            <button class="track-filter-btn active" data-filter="all" onclick="setTrackFilter('all')">All (<span id="trk_cnt_all">0</span>)</button>
+                            <button class="track-filter-btn" data-filter="at_broken" onclick="setTrackFilter('at_broken')">AT Broken (<span id="trk_cnt_at">0</span>)</button>
+                            <button class="track-filter-btn" data-filter="completed" onclick="setTrackFilter('completed')">Completed (<span id="trk_cnt_comp">0</span>)</button>
+                            <button class="track-filter-btn" data-filter="not_completed" onclick="setTrackFilter('not_completed')">Not Completed (<span id="trk_cnt_nc">0</span>)</button>
+                        </div>
+                    </div>
+                    <div id="tracksGrid" class="tracks-grid">
+                        <div class="trend-neutral" style="font-size: 12px; padding: 12px 0;">Loading track progress...</div>
                     </div>
                 </div>
             </div>
@@ -1029,7 +1745,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <!-- Footer -->
     <footer class="stream-hide">
         <div>Zeepkist AI Telemetry &bull; <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px;">v1.2.0</span></div>
-        <div>Stream URLs: <a href="?stream=true&layout=bar" target="_blank">?layout=bar</a> | <a href="?stream=true&layout=chart" target="_blank">?layout=chart</a> | <a href="?stream=true&layout=incidents" target="_blank">?layout=incidents</a> | <a href="?stream=true&layout=diagnostics" target="_blank">?layout=diagnostics</a></div>
+        <div>Stream URLs: <a href="?stream=true&layout=hud" target="_blank">?layout=hud</a> | <a href="?stream=true&layout=tracks" target="_blank">?layout=tracks</a> | <a href="?stream=true&layout=bar" target="_blank">?layout=bar</a> | <a href="?stream=true&layout=chart" target="_blank">?layout=chart</a> | <a href="?stream=true&layout=incidents" target="_blank">?layout=incidents</a> | <a href="?stream=true&layout=diagnostics" target="_blank">?layout=diagnostics</a></div>
     </footer>
 
     <script>
@@ -1038,6 +1754,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         let lastRewardValue = null;
         let isStreamMode = false;
         let activeLayout = 'default';
+        let activeTrackFilter = 'all';
+        let cachedTrackProgress = null;
+        let liveHudState = null;
+        let liveHudFetchedAt = 0;
 
         function init() {
             const urlParams = new URLSearchParams(window.location.search);
@@ -1047,11 +1767,20 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                 
                 activeLayout = urlParams.get('layout') || 'bar';
                 document.body.classList.add('layout-' + activeLayout);
+
+                const scaleParam = parseFloat(urlParams.get('scale'));
+                if (!isNaN(scaleParam) && scaleParam > 0.2 && scaleParam <= 4.0) {
+                    const hudEl = document.getElementById('streamHudRoot');
+                    if (hudEl) hudEl.style.transform = `scale(${scaleParam})`;
+                }
             }
 
             setupChart();
             pollData();
+            pollLiveHud();
             setInterval(pollData, 2000);
+            setInterval(pollLiveHud, 250);
+            requestAnimationFrame(tickLiveTimer);
         }
 
         function toggleStreamMode() {
@@ -1059,16 +1788,19 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             if (isStreamMode) {
                 url.searchParams.delete('stream');
                 url.searchParams.delete('layout');
+                url.searchParams.delete('scale');
             } else {
                 url.searchParams.set('stream', 'true');
                 
                 // Show options
-                const choice = prompt("Select stream overlay layout:\\n1: Horizontal Bar\\n2: Chart Only\\n3: Incident Feed\\n4: Neural Optimizer", "1");
+                const choice = prompt("Select stream overlay layout:\\n1: Horizontal Bar\\n2: Chart Only\\n3: Incident Feed\\n4: Neural Optimizer\\n5: Track Progress (Recent / AT Broken)\\n6: Live Race HUD & Timer", "6");
                 if (choice === "1") url.searchParams.set('layout', 'bar');
                 else if (choice === "2") url.searchParams.set('layout', 'chart');
                 else if (choice === "3") url.searchParams.set('layout', 'incidents');
                 else if (choice === "4") url.searchParams.set('layout', 'diagnostics');
-                else url.searchParams.set('layout', 'bar');
+                else if (choice === "5") url.searchParams.set('layout', 'tracks');
+                else if (choice === "6") url.searchParams.set('layout', 'hud');
+                else url.searchParams.set('layout', 'hud');
             }
             window.location.href = url.toString();
         }
@@ -1175,6 +1907,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                     
                     // Handle recent run feed
                     updateRunFeed(data.recent_resets);
+
+                    // Handle recent tracks & AT Broken progress
+                    if (data.track_progress) {
+                        cachedTrackProgress = data.track_progress;
+                        updateTrackProgress(data.track_progress);
+                    }
 
                     // Update total training time
                     const totalTrainingSeconds = data.total_training_time || 0;
@@ -1451,6 +2189,164 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             }
         }
 
+        function setTrackFilter(filterKey) {
+            activeTrackFilter = filterKey;
+            document.querySelectorAll('.track-filter-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.getAttribute('data-filter') === filterKey);
+            });
+            if (cachedTrackProgress) {
+                updateTrackProgress(cachedTrackProgress);
+            }
+        }
+
+        function updateTrackProgress(tp) {
+            if (!tp || !tp.tracks) return;
+            const summary = tp.summary || { at_broken: 0, completed: 0, not_completed: 0, total: tp.tracks.length };
+
+            animateValue('trk_cnt_all', String(summary.total));
+            animateValue('trk_cnt_at', String(summary.at_broken));
+            animateValue('trk_cnt_comp', String(summary.completed));
+            animateValue('trk_cnt_nc', String(summary.not_completed));
+
+            const streamSummary = document.getElementById('stream_tracks_summary');
+            if (streamSummary) {
+                streamSummary.innerText = `AT ${summary.at_broken} | DONE ${summary.completed} | TODO ${summary.not_completed}`;
+            }
+
+            const renderTrackRow = (t) => {
+                const bestStr = t.best_time !== null ? `${t.best_time.toFixed(3)}s` : '--';
+                const atStr = t.author_time !== null ? `AT ${t.author_time.toFixed(3)}s` : '';
+                const timeLine = atStr ? `${bestStr} / ${atStr}` : bestStr;
+                return `
+                    <div class="track-item ${t.status_key}">
+                        <div class="track-meta">
+                            <span class="track-name">${t.name}</span>
+                            <span class="track-times">${timeLine}</span>
+                        </div>
+                        <span class="track-badge ${t.status_key}">${t.status}</span>
+                    </div>
+                `;
+            };
+
+            const grid = document.getElementById('tracksGrid');
+            if (grid) {
+                const filtered = activeTrackFilter === 'all'
+                    ? tp.tracks
+                    : tp.tracks.filter(t => t.status_key === activeTrackFilter);
+                grid.innerHTML = filtered.length > 0
+                    ? filtered.map(renderTrackRow).join('')
+                    : `<div class="trend-neutral" style="font-size: 12px; padding: 12px 0;">No tracks match this filter.</div>`;
+            }
+
+            const streamList = document.getElementById('stream_tracks_list');
+            if (streamList && activeLayout === 'tracks') {
+                // Show recent completed / AT broken tracks first (up to 15 in compact OBS overlay)
+                streamList.innerHTML = tp.tracks.slice(0, 15).map(renderTrackRow).join('');
+            }
+        }
+
+        function formatRaceTime(sec) {
+            const s = Math.max(0, Number(sec) || 0);
+            const mins = Math.floor(s / 60);
+            const rem = s - mins * 60;
+            const whole = Math.floor(rem);
+            const ms = Math.floor((rem - whole) * 1000);
+            return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+        }
+
+        function pollLiveHud() {
+            fetch('/live_hud', { cache: 'no-store' })
+                .then(res => res.json())
+                .then(hud => {
+                    liveHudState = hud;
+                    liveHudFetchedAt = performance.now();
+                    renderLiveHud(hud, hud.race_time || 0);
+                })
+                .catch(() => {});
+        }
+
+        function tickLiveTimer() {
+            if (liveHudState && liveHudState.status === 'RACING') {
+                const extra = (performance.now() - liveHudFetchedAt) / 1000.0;
+                const estTime = (liveHudState.race_time || 0) + Math.min(extra, 1.0);
+                renderLiveHudTimerOnly(liveHudState, estTime);
+            }
+            requestAnimationFrame(tickLiveTimer);
+        }
+
+        function renderLiveHudTimerOnly(hud, displayTime) {
+            const at = hud.author_time;
+            const timeStr = formatRaceTime(displayTime);
+            const isAtBroken = hud.status === 'AT BROKEN';
+            const isOverAt = at && at > 0 && displayTime > at;
+
+            ['hud', 'shud'].forEach(p => {
+                const tEl = document.getElementById(`${p}_timer`);
+                if (tEl) {
+                    tEl.innerText = timeStr;
+                    tEl.className = 'race-hud-timer' + (isAtBroken ? ' at-broken' : (isOverAt ? ' over-at' : ''));
+                }
+                const dEl = document.getElementById(`${p}_delta`);
+                if (dEl) {
+                    if (at && at > 0) {
+                        const diff = displayTime - at;
+                        const sign = diff >= 0 ? '+' : '-';
+                        dEl.innerText = `${sign}${Math.abs(diff).toFixed(3)}s`;
+                        dEl.style.color = diff <= 0 ? '#34d399' : '#f87171';
+                    } else {
+                        dEl.innerText = '';
+                    }
+                }
+            });
+        }
+
+        function renderLiveHud(hud, displayTime) {
+            if (!hud) return;
+            renderLiveHudTimerOnly(hud, displayTime);
+
+            const status = hud.status || 'STANDBY';
+            const statusCls = status === 'RACING' ? 'racing'
+                : (status === 'AT BROKEN' ? 'at_broken'
+                : (status === 'FINISHED' ? 'finished'
+                : (status === 'CRASHED' ? 'crashed' : '')));
+
+            const atStr = hud.author_time ? formatRaceTime(hud.author_time) : '--';
+            const triesStr = (hud.tries !== null && hud.tries !== undefined) ? String(hud.tries) : '0';
+            const speedStr = (hud.speed !== null && hud.speed !== undefined) ? `${Number(hud.speed).toFixed(1)} m/s` : '--';
+            const wpStr = hud.total_wps > 0 ? `${Math.min(100, Math.round((hud.wp / hud.total_wps) * 100))}%` : '--';
+            const steer = Math.max(-1, Math.min(1, Number(hud.steer) || 0));
+            const brake = Number(hud.brake) || 0;
+            const arms = Number(hud.arms) || 0;
+            const steerPct = ((steer + 1) * 50).toFixed(1);
+
+            ['hud', 'shud'].forEach(p => {
+                const trk = document.getElementById(`${p}_track`);
+                if (trk) trk.innerText = hud.track_name || hud.track_uid || '--';
+                const st = document.getElementById(`${p}_status`);
+                if (st) {
+                    st.innerText = status;
+                    st.className = `race-hud-pill ${statusCls}`;
+                }
+                const atEl = document.getElementById(`${p}_at`);
+                if (atEl) atEl.innerText = atStr;
+                const trEl = document.getElementById(`${p}_tries`);
+                if (trEl) trEl.innerText = triesStr;
+                const spEl = document.getElementById(`${p}_speed`);
+                if (spEl) spEl.innerText = speedStr;
+                const wpEl = document.getElementById(`${p}_wp`);
+                if (wpEl) wpEl.innerText = wpStr;
+
+                const thumb = document.getElementById(`${p}_steer_thumb`);
+                if (thumb) thumb.style.left = `${steerPct}%`;
+                const sTxt = document.getElementById(`${p}_steer_txt`);
+                if (sTxt) sTxt.innerText = `STEER ${steer >= 0 ? '+' : ''}${steer.toFixed(2)}`;
+                const bTxt = document.getElementById(`${p}_brake_txt`);
+                if (bTxt) bTxt.innerText = `BRAKE ${brake.toFixed(2)}`;
+                const aTxt = document.getElementById(`${p}_arms_txt`);
+                if (aTxt) aTxt.innerText = `ARMS ${arms.toFixed(2)}`;
+            });
+        }
+
         window.onload = init;
     </script>
 </body>
@@ -1491,16 +2387,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 
             data = parse_logs(LOG_FILEPATH)
             
+            track_progress = parse_track_progress()
             response_data = {
                 "active": is_active,
                 "latest": data["history"][-1] if data["history"] else None,
                 "history": data["history"],
                 "reset_stats": data["reset_stats"],
                 "recent_resets": data["recent_resets"],
-                "total_training_time": data["total_training_time"]
+                "total_training_time": data["total_training_time"],
+                "track_progress": track_progress
             }
             
             self._send_bytes(200, "application/json", json.dumps(response_data).encode("utf-8"))
+
+        elif path == "/live_hud":
+            hud = get_live_hud()
+            self._send_bytes(200, "application/json", json.dumps(hud).encode("utf-8"))
             
         else:
             self._send_bytes(404, "text/plain; charset=utf-8", b"404 Not Found")

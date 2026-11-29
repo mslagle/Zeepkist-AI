@@ -13,5 +13,12 @@
 
 ## Network Protocol
 - **Telemetry (Out):** Binary via UDP (Default 9090, +10 per instance). Includes `Position`, `Rotation`, `Velocity`, `AngularVelocity`, `Speed`, `IsSpawned`, `GhostLoaded`, `GhostReady`, `CheckpointReached`, `IsSlipping`, `IsGrounded`, `SurfaceFriction`, `GroundNormal`, `CPDir`, `CPRelPos`, `LevelHash`, `ResetReason`, 9 `Lidar` floats (25m range), and `SpawnCount` (int).
-- **Input (In):** Binary via UDP (Default 9091, +10 per instance). Header structure `<fffBBi` (18 bytes) followed by JSON `{p, t, rew, pause}`.
+- **Input (In):** Binary via UDP (Default 9091, +10 per instance). Header structure `<fffBBi` (18 bytes) followed by JSON `{p, t, rew, pause, track}`.
 - **Ghost & Corridor Data (TCP):** Binary JSON payload on TCP (Default 9092, +10 per instance) containing primary frames annotated with `[lc, rc, so]` corridor bounds and `AltGhosts` percentile trajectories.
+
+## Streaming & Game Window Visibility Rules
+- **Always keep the Zeepkist game window visible on the user's desktop** — the user is streaming live.
+- **Never launch `Zeepkist.exe` from a background agent, backgrounded Python subprocess, or hidden shell**, as Windows spawns it without a visible desktop window (`MainWindowHandle = 0`).
+- **Single-instance = normal Fullscreen mode:** When launching only 1 instance (`-Instances 1`), always start Zeepkist in normal Fullscreen mode (native resolution). Only use side-by-side windowed mode (`960x540`) when launching multiple instances (`-Instances > 1`).
+- **Always use `scripts/launch_instances.ps1`** (with `-RebuildMod:$false` when no C# changes were made) in a foreground command when starting Zeepkist, and confirm `MainWindowHandle != 0`.
+- **Keep the visible window alive across track switches:** Once a visible Zeepkist window is running, switch maps in-game via the UDP port `9091` JSON `"track"` field instead of killing and respawning the game process.

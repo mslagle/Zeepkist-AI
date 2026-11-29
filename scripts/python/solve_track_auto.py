@@ -113,7 +113,21 @@ def run_patched_teacher(env, cfg, patches, max_steps=12000, verbose=False):
     return False, False, max_wp, n_wps, None, "MaxSteps", obs_list, act_list
 
 
-def solve_single_track(uid, no_launch=False):
+ALL_CAMPAIGN_TRACKS = (
+    [f"EZ0{i}" for i in range(1, 7)]
+    + [f"ea{i}" for i in range(1, 25)]
+    + [f"eab{i}" for i in range(1, 7)]
+    + [f"eac{i}" for i in range(1, 7)]
+)
+
+
+def solve_single_track(uid, no_launch=False, track_timeout=600.0):
+    t_track_start = time.time()
+    deadline = t_track_start + float(track_timeout) if track_timeout and track_timeout > 0 else float("inf")
+
+    def timed_out():
+        return time.time() >= deadline
+
     if no_launch:
         import socket, struct
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -134,27 +148,37 @@ def solve_single_track(uid, no_launch=False):
     os.environ["ZEEP_GHOST_CHOICE"] = "auto"
     env = ZeepkistEnv(instance_id=0)
     model = PPO.load(MODEL_PATH, device="cpu")
+    best_nn_time = None
 
     try:
         # 1. Zero-shot pure NN check
         beat, reason, wp, n_wps, _, _, fins = eval_pure_nn(env, model, label=f"{uid} INIT", verbose=False)
+        init_t = parse_finish_time(fins) if reason == "Finished" else None
+        if init_t is not None:
+            best_nn_time = init_t
         if beat:
-            return {"status": "BEATEN", "time": parse_finish_time(fins), "author": author_time, "method": "zero_shot_nn"}
+            return {"status": "BEATEN", "time": init_t, "author": author_time, "method": "zero_shot_nn"}
+        if timed_out():
+            return {"status": "NEEDS_TUNING", "time": best_nn_time, "author": author_time, "reason": "Finished" if best_nn_time else "timeout_10m"}
 
-        # 2. Scan (ghost_choice, teacher_cfg) to find either an instant Author-beating finish OR furthest-progress baseline
+        # 2. Scan (ghost_choice, teacher_cfg) quickly (2 top configs x 4 ghosts) to leave maximum budget for patching
         ghost_choices = ["auto", "alt0", "primary", "alt3"]
         cfgs = [
             {"short_horizon": False, "a1_w": 0.65, "gain": 2.2, "kh": 1.6, "rx_gain": 0.28, "kd": 0.16, "use_ghost_ab": False, "match_speed": False},
-            {"short_horizon": True,  "lead_wps": 4, "gain": 3.4, "kh": 1.2, "rx_gain": 0.40, "kd": 0.14, "use_ghost_ab": True,  "match_speed": False},
-            {"short_horizon": True,  "lead_wps": 4, "gain": 3.4, "kh": 1.2, "rx_gain": 0.40, "kd": 0.14, "use_ghost_ab": False, "match_speed": True},
+            {"short_horizon": True,  "lead_wps": 4, "gain": 3.4, "kh": 1.2, "rx_gain": 0.40, "kd": 0.14, "use_ghost_ab": True,  "match_speed": True},
         ]
 
         best = None  # (score, g_choice, cfg, patches, ok, beat, obs_list, act_list, max_wp, n_wps, t_fin)
-        best_fast_unfin = None  # Best unfinished run on a ghost whose own time < author_time - 0.3s
+        best_fast_unfin = None  # Best unfinished run on a ghost whose own time < author_time - 0.5s
         for g_choice in ghost_choices:
+            if timed_out():
+                print(f"[TIMEOUT] {uid} hit {track_timeout:.0f}s budget during scan.", flush=True)
+                break
             os.environ["ZEEP_GHOST_CHOICE"] = g_choice
             env.ghost_frames = None
             for ci, cfg in enumerate(cfgs):
+                if timed_out():
+                    break
                 ok, t_beat, max_wp, n_wps, t_fin, reason, obs_l, act_l = run_patched_teacher(env, cfg, [], verbose=True)
                 gh_t = float(env.ghost_frames[-1].get("t", 999.0)) if env.ghost_frames else 999.0
                 prog = max_wp / max(1, n_wps)
@@ -179,6 +203,9 @@ def solve_single_track(uid, no_launch=False):
             if best and best[4] and best[5]:
                 break
 
+        if best is None:
+            return {"status": "NEEDS_TUNING", "time": best_nn_time, "author": author_time, "reason": "Finished" if best_nn_time else "timeout_10m"}
+
         # 3. If best baseline didn't beat Author Time yet, patch the furthest Author-beating fast ghost!
         if best and best[4] and not best[5] and best_fast_unfin is not None:
             print(f"[SWITCH TO FAST GHOST] Best finish ({best[10]}s) didn't beat Author ({author_time:.3f}s). Patching fast ghost '{best_fast_unfin[1]}' from wp={best_fast_unfin[8]}/{best_fast_unfin[9]}...", flush=True)
@@ -189,10 +216,10 @@ def solve_single_track(uid, no_launch=False):
         env.ghost_frames = None
 
         patch_iters = 0
-        while not ok and patch_iters < 10:
+        while not ok and patch_iters < 10 and not timed_out():
             patch_iters += 1
             c_wp = cur_wp
-            print(f"[PATCH ITER {patch_iters}] {uid} ({best_g}) stuck at wp={c_wp}/{n_wps}. Trying local + pre-jump patches...", flush=True)
+            print(f"[PATCH ITER {patch_iters}] {uid} ({best_g}) stuck at wp={c_wp}/{n_wps} ({deadline - time.time():.0f}s left). Trying local + pre-jump patches...", flush=True)
             candidates = [
                 (max(0, c_wp - 35), min(n_wps - 1, c_wp + 5), "lat", -1.6),
                 (max(0, c_wp - 35), min(n_wps - 1, c_wp + 5), "lat", +1.6),
@@ -201,7 +228,6 @@ def solve_single_track(uid, no_launch=False):
                 (max(0, c_wp - 35), max(0, c_wp - 8), "arms", 1.0),
                 (max(0, c_wp - 35), max(0, c_wp - 8), "brake", 1.0),
                 (max(0, c_wp - 30), min(n_wps - 1, c_wp + 5), "cap", 0.35),
-                # Pre-jump takeoff window [c_wp-70 .. c_wp-25] for high-speed jumps where crash happens after airborne flight
                 (max(0, c_wp - 70), max(0, c_wp - 25), "lat", -2.0),
                 (max(0, c_wp - 70), max(0, c_wp - 25), "lat", +2.0),
                 (max(0, c_wp - 70), max(0, c_wp - 25), "arms", 1.0),
@@ -210,6 +236,9 @@ def solve_single_track(uid, no_launch=False):
             improved = False
             best_cand = None
             for cand in candidates:
+                if timed_out():
+                    print(f"  [TIMEOUT] {uid} reached {track_timeout:.0f}s limit during patching.", flush=True)
+                    break
                 trial_patches = patches + [cand]
                 c_ok, c_beat, c_max_wp, _, c_tfin, c_reason, c_obs, c_act = run_patched_teacher(env, best_cfg, trial_patches, verbose=False)
                 print(f"    patch {cand[2]}={cand[3]} [{cand[0]}..{cand[1]}] -> wp={c_max_wp}/{n_wps} ok={c_ok} beat={c_beat} t={c_tfin} ({c_reason})", flush=True)
@@ -227,7 +256,7 @@ def solve_single_track(uid, no_launch=False):
                 break
 
         if not ok or len(obs_l) < 50:
-            return {"status": "NEEDS_TUNING", "time": None, "author": author_time, "reason": f"stuck_wp_{cur_wp}_{n_wps}"}
+            return {"status": "NEEDS_TUNING", "time": best_nn_time, "author": author_time, "reason": "Finished" if best_nn_time else f"stuck_wp_{cur_wp}_{n_wps}"}
 
         # Trim final 5 frames
         if len(obs_l) > 20:
@@ -237,21 +266,24 @@ def solve_single_track(uid, no_launch=False):
         # 4. Cosine-BC fine-tuning + clean refinement rounds + pure deterministic NN verification!
         finetune_bc(env, model, obs_l, act_l, epochs=220, lr=5e-4, augment=True)
 
-        last_time = None
         last_reason = None
         for r in range(3):
+            if r > 0 and timed_out():
+                print(f"[TIMEOUT] {uid} hit {track_timeout:.0f}s budget during verification.", flush=True)
+                break
             beat, reason, wp, n_wps, nn_obs, nn_wps, fins = eval_pure_nn(env, model, label=f"{uid} VERIFY R{r}", verbose=False)
             last_reason = reason
             v_fin = parse_finish_time(fins)
             if v_fin is not None and reason == "Finished":
-                last_time = v_fin
+                if best_nn_time is None or v_fin < best_nn_time:
+                    best_nn_time = v_fin
             if beat:
                 return {"status": "BEATEN", "time": v_fin, "author": author_time, "method": f"patched_r{r}_{best_g}_p{len(patches)}"}
-            if r < 2:
-                # Tighter pure-trajectory refinement (no corrupted mismatched-controller relabeling)
-                finetune_bc(env, model, obs_l, act_l, epochs=160, lr=2.5e-4, augment=False)
+            if r < 2 and not timed_out():
+                # Keep lateral augmentation active so R1/R2 never overfit and lose closed-loop stability
+                finetune_bc(env, model, obs_l, act_l, epochs=140, lr=2.0e-4, augment=True)
 
-        return {"status": "NEEDS_TUNING", "time": last_time, "author": author_time, "reason": last_reason}
+        return {"status": "NEEDS_TUNING", "time": best_nn_time, "author": author_time, "reason": "Finished" if best_nn_time else last_reason}
     finally:
         os.environ["ZEEP_GHOST_CHOICE"] = "auto"
         env.close()
@@ -259,28 +291,49 @@ def solve_single_track(uid, no_launch=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("tracks", nargs="+")
+    parser.add_argument("tracks", nargs="*")
+    parser.add_argument("--all", action="store_true", help="Run all 42 EZ + A + B + C maps")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--no-launch", action="store_true")
+    parser.add_argument("--track-timeout", type=float, default=600.0, help="Max seconds per track before moving on (default 600s)")
+    parser.add_argument("--loop", action="store_true", help="Keep cycling unbeaten tracks until ALL Author Times are beaten")
     args = parser.parse_args()
 
+    track_list = ALL_CAMPAIGN_TRACKS if args.all or not args.tracks else args.tracks
     results = load_results()
-    for uid in args.tracks:
-        if not args.force and results.get(uid, {}).get("status") == "BEATEN":
-            print(f"[SKIP] {uid} already BEATEN ({results[uid]['time']:.3f}s vs {results[uid]['author']:.3f}s)", flush=True)
-            continue
-        print(f"\n==================== AUTO-SOLVE {uid} ====================", flush=True)
-        try:
-            res = solve_single_track(uid, no_launch=args.no_launch)
-        except Exception as e:
-            print(f"[ERROR] {uid}: {e}", flush=True)
-            res = {"status": "ERROR", "error": str(e)}
-        results[uid] = res
-        save_results(results)
-        print(f"[RESULT] {uid} -> {res}", flush=True)
+    cycle = 0
+
+    while True:
+        cycle += 1
+        unbeaten = [u for u in track_list if args.force or results.get(u, {}).get("status") != "BEATEN"]
+        if not unbeaten:
+            print("\n=== ALL TRACKS IN CAMPAIGN HAVE BEATEN AUTHOR TIME! ===", flush=True)
+            break
+
+        print(f"\n================ CAMPAIGN CYCLE #{cycle} ({len(track_list) - len(unbeaten)}/{len(track_list)} AT BROKEN) ================", flush=True)
+        for uid in unbeaten:
+            print(f"\n==================== AUTO-SOLVE {uid} (timeout={args.track_timeout:.0f}s) ====================", flush=True)
+            prev = results.get(uid, {})
+            prev_best_t = prev.get("time") if prev.get("reason") == "Finished" else None
+            try:
+                res = solve_single_track(uid, no_launch=args.no_launch, track_timeout=args.track_timeout)
+            except Exception as e:
+                print(f"[ERROR] {uid}: {e}", flush=True)
+                res = {"status": "ERROR", "error": str(e), "time": prev_best_t, "author": prev.get("author"), "reason": "Finished" if prev_best_t else "error"}
+            # Preserve best verified Completed time across cycles
+            if res.get("status") != "BEATEN" and prev_best_t is not None:
+                if res.get("time") is None or prev_best_t < res["time"]:
+                    res["time"] = prev_best_t
+                    res["reason"] = "Finished"
+            results[uid] = res
+            save_results(results)
+            print(f"[RESULT] {uid} -> {res}", flush=True)
+
+        if not args.loop:
+            break
 
     print("\n================ AUTO-SOLVE SUMMARY ================", flush=True)
-    for uid in args.tracks:
+    for uid in track_list:
         r = results.get(uid, {})
         print(f"  {uid:5s}: {r.get('status', 'UNKNOWN'):12s} | time={r.get('time')} | author={r.get('author')} | {r.get('method', r.get('reason', ''))}", flush=True)
 

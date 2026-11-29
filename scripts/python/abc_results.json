@@ -1,99 +1,137 @@
 {
+  "EZ01": {
+    "status": "BEATEN",
+    "time": 22.617,
+    "author": 23.311,
+    "method": "patched_r0_primary_p0"
+  },
+  "EZ02": {
+    "status": "BEATEN",
+    "time": 33.233,
+    "author": 33.718,
+    "method": "patched_r0_auto_p0"
+  },
+  "EZ03": {
+    "status": "BEATEN",
+    "time": 43.005,
+    "author": 43.979,
+    "method": "zero_shot_nn"
+  },
+  "EZ04": {
+    "status": "BEATEN",
+    "time": 46.315,
+    "author": 47.512,
+    "method": "patched_r0_alt0_p0"
+  },
+  "EZ05": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 37.746,
+    "reason": "stuck_wp_610_667"
+  },
+  "EZ06": {
+    "status": "BEATEN",
+    "time": 27.585,
+    "author": 27.66,
+    "method": "patched_r0_auto_p0"
+  },
   "ea1": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 40.10766,
-    "reason": "stuck_wp_424_577"
+    "reason": "Crashed: Gameplay_Crashed"
   },
   "ea2": {
     "status": "BEATEN",
-    "time": 23.362,
+    "time": 23.54,
     "author": 24.15458,
-    "method": "dagger_r0_auto"
+    "method": "zero_shot_nn"
   },
   "ea3": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 67.26978,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_896_1096"
   },
   "ea4": {
-    "status": "NEEDS_TUNING",
-    "time": null,
+    "status": "BEATEN",
+    "time": 19.193,
     "author": 57.8246,
-    "reason": "teacher_incomplete"
+    "method": "patched_r1_primary_p0"
   },
   "ea5": {
     "status": "BEATEN",
-    "time": 18.287,
+    "time": 18.872,
     "author": 18.93365,
-    "method": "dagger_r0_auto"
+    "method": "patched_r0_alt0_p0"
   },
   "ea6": {
     "status": "NEEDS_TUNING",
-    "time": null,
+    "time": 49.985,
     "author": 46.04906,
-    "reason": "stuck_wp_672_821"
+    "reason": "Finished"
   },
   "ea7": {
     "status": "BEATEN",
-    "time": 62.613,
+    "time": 62.803,
     "author": 63.09659,
-    "method": "dagger_r0_auto"
+    "method": "patched_r0_auto_p0"
   },
   "ea8": {
     "status": "BEATEN",
-    "time": 27.049,
+    "time": 25.943,
     "author": 28.59822,
-    "method": "zero_shot_nn"
+    "method": "patched_r1_alt0_p0"
   },
   "ea9": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ea9' on TCP 9092",
     "time": null,
     "author": 51.38296,
-    "reason": "stuck_wp_886_913"
+    "reason": "error"
   },
   "ea10": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ea10' on TCP 9092",
     "time": null,
     "author": 71.43799,
-    "reason": "Crashed: Gameplay_Crashed"
+    "reason": "error"
   },
   "ea11": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 22.44055,
-    "reason": "stuck_wp_339_403"
+    "reason": "Wheel Broken"
   },
   "ea12": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 47.40179,
-    "reason": "stuck_wp_709_800"
+    "reason": "stuck_wp_636_800"
   },
   "ea13": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 62.47073,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_221_231"
   },
   "ea14": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 42.89752,
-    "reason": "stuck_wp_645_735"
+    "reason": "stuck_wp_754_796"
   },
   "ea15": {
-    "status": "BEATEN",
-    "time": 23.967,
+    "status": "NEEDS_TUNING",
+    "time": null,
     "author": 23.99346,
-    "method": "dagger_r0_alt3"
+    "reason": "stuck_wp_283_294"
   },
   "ea16": {
-    "status": "BEATEN",
-    "time": 35.868,
+    "status": "NEEDS_TUNING",
+    "time": null,
     "author": 36.98073,
-    "method": "zero_shot_nn"
+    "reason": "stuck_wp_443_617"
   },
   "ea17": {
     "status": "NEEDS_TUNING",
@@ -103,116 +141,123 @@
   },
   "ea18": {
     "status": "NEEDS_TUNING",
-    "time": 47.618,
+    "time": null,
     "author": 43.8778,
-    "reason": "Finished"
+    "reason": "stuck_wp_186_731"
   },
   "ea19": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 56.21314,
-    "reason": "teacher_incomplete"
+    "reason": "Crashed: Gameplay_Crashed"
   },
   "ea20": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 130.2424,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_2059_2461"
   },
   "ea21": {
-    "status": "BEATEN",
-    "time": 12.849,
+    "status": "NEEDS_TUNING",
+    "time": null,
     "author": 13.55772,
-    "method": "patched_r0_primary_p1"
+    "reason": "Veered off track (>16m from line)"
   },
   "ea22": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 67.31242,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_1077_1190"
   },
   "ea23": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 75.26539,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_970_1231"
   },
   "ea24": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 65.04237,
-    "reason": "teacher_incomplete"
+    "reason": "stuck_wp_425_1231"
   },
   "eab1": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab1' on TCP 9092",
     "time": null,
-    "author": 47.73533,
-    "reason": "teacher_incomplete"
+    "author": 47.735,
+    "reason": "error"
   },
   "eab2": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab2' on TCP 9092",
     "time": null,
-    "author": 57.35773,
-    "reason": "teacher_incomplete"
+    "author": 57.358,
+    "reason": "error"
   },
   "eab3": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab3' on TCP 9092",
     "time": null,
-    "author": 66.76304,
-    "reason": "teacher_incomplete"
+    "author": 66.763,
+    "reason": "error"
   },
   "eab4": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab4' on TCP 9092",
     "time": null,
-    "author": 58.23849,
-    "reason": "teacher_incomplete"
+    "author": 58.238,
+    "reason": "error"
   },
   "eab5": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab5' on TCP 9092",
     "time": null,
-    "author": 59.29559,
-    "reason": "teacher_incomplete"
+    "author": 59.296,
+    "reason": "error"
   },
   "eab6": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab6' on TCP 9092",
     "time": null,
-    "author": 71.85079,
-    "reason": "teacher_incomplete"
+    "author": 71.851,
+    "reason": "error"
   },
   "eac1": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eac1' on TCP 9092",
     "time": null,
-    "author": 21.86164,
-    "reason": "stuck_wp_170_335"
+    "author": 21.862,
+    "reason": "error"
   },
   "eac2": {
-    "status": "NEEDS_TUNING",
+    "status": "NOT_COMPLETED",
     "time": null,
-    "author": 42.74089,
-    "reason": "teacher_incomplete"
+    "author": 42.741,
+    "reason": "not_started"
   },
   "eac3": {
-    "status": "NEEDS_TUNING",
+    "status": "NOT_COMPLETED",
     "time": null,
-    "author": 50.77205,
-    "reason": "teacher_incomplete"
+    "author": 50.772,
+    "reason": "not_started"
   },
   "eac4": {
-    "status": "NEEDS_TUNING",
+    "status": "NOT_COMPLETED",
     "time": null,
-    "author": 65.51418,
-    "reason": "teacher_incomplete"
+    "author": 65.514,
+    "reason": "not_started"
   },
   "eac5": {
-    "status": "NEEDS_TUNING",
+    "status": "NOT_COMPLETED",
     "time": null,
-    "author": 52.82935,
-    "reason": "teacher_incomplete"
+    "author": 52.829,
+    "reason": "not_started"
   },
   "eac6": {
-    "status": "NEEDS_TUNING",
+    "status": "NOT_COMPLETED",
     "time": null,
-    "author": 56.82293,
-    "reason": "teacher_incomplete"
+    "author": 56.823,
+    "reason": "not_started"
   }
 }

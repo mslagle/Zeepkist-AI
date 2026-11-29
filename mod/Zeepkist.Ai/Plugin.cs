@@ -46,6 +46,11 @@ namespace Zeepkist.Ai
         public static ConfigEntry<int> PointsTcpPort { get; private set; }
         public static ConfigEntry<bool> ShowCpHomingLine { get; private set; }
         public static ConfigEntry<float> CpHomingLineWidth { get; private set; }
+        public static ConfigEntry<bool> ShowHud { get; private set; }
+        public static ConfigEntry<float> HudScale { get; private set; }
+        public static ConfigEntry<float> HudPosX { get; private set; }
+        public static ConfigEntry<float> HudPosY { get; private set; }
+        public static ConfigEntry<bool> ShowRaceTimer { get; private set; }
 
         private static volatile bool isShuttingDown = false;
 
@@ -68,6 +73,11 @@ namespace Zeepkist.Ai
         private static bool isRoundActive = false;
         private static bool isRewardFrozen = false;
         private static float lastFrozenReward = 0f;
+        private static float raceStartTime = -1f;
+        private static float frozenRaceTime = 0f;
+        private static bool isRaceTimerFrozen = false;
+        private static float currentAuthorTime = 0f;
+        private static int trackTries = 0;
         private static volatile bool pendingReset = false;
         private static volatile bool isPhysicsPaused = false;
         private static volatile string pendingTrackLoad = null;
@@ -139,7 +149,7 @@ namespace Zeepkist.Ai
                 }
             }
 
-            if (winPosX >= 0 || args.Any(a => a.Equals("-windowed", StringComparison.OrdinalIgnoreCase) || a.Equals("-aiPortOffset", StringComparison.OrdinalIgnoreCase)))
+            if (winPosX >= 0 || args.Any(a => a.Equals("-windowed", StringComparison.OrdinalIgnoreCase)))
             {
                 StartCoroutine(EnforceWindowLayoutCoroutine());
             }
@@ -157,6 +167,12 @@ namespace Zeepkist.Ai
             ShowCpHomingLine = Config.Bind<bool>("Visuals", "Show CP Homing Line", true);
             CpHomingLineWidth = Config.Bind<float>("Visuals", "CP Homing Line Width", 0.20f);
             ShowLidarRays = Config.Bind<bool>("Visuals", "Show Road-Aligned LIDAR Rays", true, "Renders visible road-aligned obstacle avoidance LIDAR beams");
+
+            ShowHud = Config.Bind<bool>("HUD", "Show AI HUD", true, "Show the in-game Zeepkist AI HUD overlay");
+            HudScale = Config.Bind<float>("HUD", "HUD Scale", 1.5f, "Scale multiplier for the AI HUD (e.g. 1.0 = default, 1.5 = 150%, 2.0 = 200%, range 0.5 - 4.0)");
+            HudPosX = Config.Bind<float>("HUD", "HUD Position X", 15f, "HUD horizontal offset from left edge in pixels");
+            HudPosY = Config.Bind<float>("HUD", "HUD Position Y", 15f, "HUD vertical offset from top edge in pixels");
+            ShowRaceTimer = Config.Bind<bool>("HUD", "Show Race Timer", true, "Show live Race Time and Author Time in the AI HUD");
 
             gtrClient = new GtrClient.GtrClient(Logger);
 
@@ -202,9 +218,21 @@ namespace Zeepkist.Ai
                 });
 
                 string newHash = LevelApi.CurrentHash ?? LevelApi.CurrentLevel.UID;
+                if (newHash != currentLevelHash)
+                {
+                    trackTries = 1;
+                }
+                else
+                {
+                    trackTries++;
+                }
                 lastResetReason = "None";
                 currentLevelHash = newHash;
                 isRewardFrozen = false;
+                raceStartTime = Time.time;
+                frozenRaceTime = 0f;
+                isRaceTimerFrozen = false;
+                try { currentAuthorTime = LevelApi.CurrentLevel != null ? LevelApi.CurrentLevel.TimeAuthor : 0f; } catch { currentAuthorTime = 0f; }
                 
                 if (EnableAi.Value)
                 {
@@ -217,11 +245,14 @@ namespace Zeepkist.Ai
                 isRoundActive = false; 
                 isRewardFrozen = true; 
                 lastFrozenReward = CurrentInput != null ? CurrentInput.Reward : 0f;
+                frozenRaceTime = raceStartTime >= 0f ? Mathf.Max(0f, Time.time - raceStartTime) : 0f;
+                isRaceTimerFrozen = true;
                 lastResetReason = "Crashed: " + reason; 
             };
             RacingApi.CrossedFinishLine += (time) => { 
                 float authorTime = 0f;
                 try { authorTime = LevelApi.CurrentLevel != null ? LevelApi.CurrentLevel.TimeAuthor : 0f; } catch { }
+                currentAuthorTime = authorTime;
                 bool beatAuthor = authorTime > 0f && time <= authorTime;
                 staticLogger?.LogInfo($"[AI_DEBUG] RacingApi.CrossedFinishLine FIRED! Time={time:F3}s");
                 staticLogger?.LogInfo($"[AI_FINISH] Level={currentLevelHash} Time={time:F3}s AuthorTime={authorTime:F3}s BeatAuthor={beatAuthor}");
@@ -229,6 +260,8 @@ namespace Zeepkist.Ai
                 isRoundActive = false; 
                 isRewardFrozen = true; 
                 lastFrozenReward = CurrentInput != null ? CurrentInput.Reward : 0f;
+                frozenRaceTime = time;
+                isRaceTimerFrozen = true;
                 lastResetReason = "Finished"; 
             };
             RacingApi.WheelBroken += () => { 
@@ -236,6 +269,8 @@ namespace Zeepkist.Ai
                 isRoundActive = false; 
                 isRewardFrozen = true; 
                 lastFrozenReward = CurrentInput != null ? CurrentInput.Reward : 0f;
+                frozenRaceTime = raceStartTime >= 0f ? Mathf.Max(0f, Time.time - raceStartTime) : 0f;
+                isRaceTimerFrozen = true;
                 lastResetReason = "Wheel Broken"; 
             };
 
@@ -531,37 +566,80 @@ namespace Zeepkist.Ai
             return EnableAi.Value && (DateTime.Now - lastInputTime).TotalSeconds <= 30.0;
         }
 
+        private static string FormatRaceTime(float seconds)
+        {
+            if (seconds < 0f) seconds = 0f;
+            int mins = (int)(seconds / 60f);
+            float secs = seconds - (mins * 60f);
+            return $"{mins:00}:{secs:00.000}";
+        }
+
         private void OnGUI()
         {
-            if (!EnableAi.Value) return;
+            if (!EnableAi.Value || (ShowHud != null && !ShowHud.Value)) return;
 
-            GUI.color = Color.white;
-            GUI.Box(new Rect(10, 10, 270, 130), "=== Zeepkist AI HUD ===");
-            
-            bool active = IsAiActive();
-            string statusStr = !active
-                ? "<color=yellow>STANDBY / MANUAL</color>"
-                : (isPhysicsPaused ? "<color=cyan>AI OPTIMIZING (PAUSED)</color>" : "<color=green>AI ACTIVE</color>");
-            GUI.Label(new Rect(20, 30, 250, 20), $"Status: {statusStr}");
-            GUI.Label(new Rect(20, 50, 250, 20), $"Speed: {Time.timeScale:F1}x | Track: {currentLevelHash}");
-            
-            float displayReward = isRewardFrozen ? lastFrozenReward : (CurrentInput != null ? CurrentInput.Reward : 0f);
-            string rewardColor = displayReward >= 0 ? "<color=#00FF66>" : "<color=#FF4444>";
-            string rewardLabel = isRewardFrozen ? "Reward (FINAL)" : "Reward";
-            GUI.Label(new Rect(20, 70, 250, 20), $"{rewardLabel}: {rewardColor}{displayReward:+0.0;-0.0;0.0}</color>");
+            float scale = HudScale != null ? Mathf.Clamp(HudScale.Value, 0.5f, 4.0f) : 1.5f;
+            float posX = HudPosX != null ? HudPosX.Value : 15f;
+            float posY = HudPosY != null ? HudPosY.Value : 15f;
+            bool showTimer = ShowRaceTimer == null || ShowRaceTimer.Value;
 
-            float steer = CurrentInput != null ? CurrentInput.Steering : 0f;
-            float brake = CurrentInput != null ? CurrentInput.Brake : 0f;
-            float arms = CurrentInput != null ? CurrentInput.ArmsUp : 0f;
-            
-            GUI.Label(new Rect(20, 90, 250, 20), $"Steer: {steer:+0.00;-0.00; 0.00} | Brake: {brake:F2} | Arms: {arms:F2}");
+            Matrix4x4 prevMatrix = GUI.matrix;
+            try
+            {
+                GUI.matrix = Matrix4x4.TRS(new Vector3(posX, posY, 0f), Quaternion.identity, new Vector3(scale, scale, 1f));
+                GUI.color = Color.white;
 
-            int barLen = 18;
-            int steerPos = Mathf.Clamp((int)((steer + 1f) * 0.5f * barLen), 0, barLen);
-            char[] bar = new string('-', barLen).ToCharArray();
-            bar[barLen / 2] = '|';
-            bar[steerPos] = 'O';
-            GUI.Label(new Rect(20, 108, 250, 20), $"[{new string(bar)}]");
+                float boxWidth = 290f;
+                float boxHeight = showTimer ? 162f : 134f;
+                GUI.Box(new Rect(0, 0, boxWidth, boxHeight), "=== Zeepkist AI HUD ===");
+
+                float y = 24f;
+                bool active = IsAiActive();
+                string statusStr = !active
+                    ? "<color=yellow>STANDBY / MANUAL</color>"
+                    : (isPhysicsPaused ? "<color=cyan>AI OPTIMIZING (PAUSED)</color>" : "<color=green>AI ACTIVE</color>");
+                GUI.Label(new Rect(10, y, boxWidth - 20f, 20), $"Status: {statusStr}");
+                y += 20f;
+
+                GUI.Label(new Rect(10, y, boxWidth - 20f, 20), $"Track: {currentLevelHash} | Tries: {trackTries} | {Time.timeScale:F1}x");
+                y += 20f;
+
+                if (showTimer)
+                {
+                    float displayTime = isRaceTimerFrozen
+                        ? frozenRaceTime
+                        : (raceStartTime >= 0f && isRoundActive ? Mathf.Max(0f, Time.time - raceStartTime) : 0f);
+                    string timeColor = (currentAuthorTime > 0f && displayTime > currentAuthorTime) ? "#FF5555" : "#00FF99";
+                    string atPart = currentAuthorTime > 0f ? $"  <color=#D8B4FE>AT {FormatRaceTime(currentAuthorTime)}</color>" : "";
+                    string timerTag = isRaceTimerFrozen && lastResetReason == "Finished" ? " (FIN)" : "";
+                    GUI.Label(new Rect(10, y, boxWidth - 20f, 22), $"<b>Time: <color={timeColor}>{FormatRaceTime(displayTime)}</color>{timerTag}</b>{atPart}");
+                    y += 24f;
+                }
+
+                float displayReward = isRewardFrozen ? lastFrozenReward : (CurrentInput != null ? CurrentInput.Reward : 0f);
+                string rewardColor = displayReward >= 0 ? "<color=#00FF66>" : "<color=#FF4444>";
+                string rewardLabel = isRewardFrozen ? "Reward (FINAL)" : "Reward";
+                GUI.Label(new Rect(10, y, boxWidth - 20f, 20), $"{rewardLabel}: {rewardColor}{displayReward:+0.0;-0.0;0.0}</color>");
+                y += 20f;
+
+                float steer = CurrentInput != null ? CurrentInput.Steering : 0f;
+                float brake = CurrentInput != null ? CurrentInput.Brake : 0f;
+                float arms = CurrentInput != null ? CurrentInput.ArmsUp : 0f;
+
+                GUI.Label(new Rect(10, y, boxWidth - 20f, 20), $"Steer: {steer:+0.00;-0.00; 0.00} | Brake: {brake:F2} | Arms: {arms:F2}");
+                y += 20f;
+
+                int barLen = 18;
+                int steerPos = Mathf.Clamp((int)((steer + 1f) * 0.5f * barLen), 0, barLen);
+                char[] bar = new string('-', barLen).ToCharArray();
+                bar[barLen / 2] = '|';
+                bar[steerPos] = 'O';
+                GUI.Label(new Rect(10, y, boxWidth - 20f, 20), $"[{new string(bar)}]");
+            }
+            finally
+            {
+                GUI.matrix = prevMatrix;
+            }
         }
 
         private static void InputReceiverLoop()
@@ -1290,9 +1368,9 @@ namespace Zeepkist.Ai
         public static class Instellingen_ApplyGraphicsSettings_Patch {
             public static bool Prefix(bool resolutionChanged) {
                 string[] args = Environment.GetCommandLineArgs();
-                if (winPosX >= 0 || args.Any(a => a.Equals("-aiPortOffset", StringComparison.OrdinalIgnoreCase) || a.Equals("-windowed", StringComparison.OrdinalIgnoreCase))) {
+                if (winPosX >= 0 || args.Any(a => a.Equals("-windowed", StringComparison.OrdinalIgnoreCase))) {
                     Screen.SetResolution(winWidth, winHeight, FullScreenMode.Windowed);
-                    return false; // Skip enforcing user fullscreen settings on AI replicas
+                    return false; // Skip enforcing user fullscreen settings on multi-instance windowed replicas
                 }
                 return true;
             }

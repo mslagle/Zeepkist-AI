@@ -99,6 +99,13 @@ class ZeepkistEnv(gym.Env):
         self.last_steering = 0.0
         self.episode_reward = 0.0
         self.last_log_time = time.time()
+        self.live_hud_path = os.path.join(script_dir, "live_hud.json")
+        self._last_hud_write = 0.0
+        self.episode_start_unity_time = None
+        self.episode_start_wall_time = time.time()
+        self.author_time = 0.0
+        self.track_tries = 0
+        self._last_hud_track = None
 
         # Cumulative Time Tracking
         self.initial_unity_time = None
@@ -167,6 +174,10 @@ class ZeepkistEnv(gym.Env):
 
                 raw_frames = msg.get("Frames", [])
                 self.alt_ghosts = msg.get("AltGhosts", [])
+                try:
+                    self.author_time = float(msg.get("AuthorTime", 0.0) or 0.0)
+                except (ValueError, TypeError):
+                    self.author_time = 0.0
                 print(
                     f"Received {len(raw_frames)} primary corridor frames + "
                     f"{len(self.alt_ghosts)} alternate percentile ghosts (Level: {recv_hash})."
@@ -576,6 +587,45 @@ class ZeepkistEnv(gym.Env):
 
         return float(reward)
 
+    def _write_live_hud(self, steer=0.0, brake=0.0, arms=0.0, status="RACING", reason="None", force=False):
+        if self.instance_id != 0:
+            return
+        now = time.time()
+        if not force and (now - self._last_hud_write) < 0.10:
+            return
+        self._last_hud_write = now
+        try:
+            t = self.last_telemetry or {}
+            unity_t = float(t.get("Time", 0.0) or 0.0)
+            if self.episode_start_unity_time is not None and unity_t >= self.episode_start_unity_time:
+                race_time = unity_t - self.episode_start_unity_time
+            else:
+                race_time = max(0.0, now - self.episode_start_wall_time)
+            payload = {
+                "updated_at": now,
+                "track_uid": str(t.get("LevelHash", "Unknown")),
+                "race_time": round(float(race_time), 3),
+                "author_time": round(float(self.author_time), 3) if self.author_time > 0 else None,
+                "speed": round(float(t.get("Speed", 0.0)), 1),
+                "reward": round(float(self.episode_reward), 1),
+                "steer": round(float(steer), 3),
+                "brake": round(float(brake), 3),
+                "arms": round(float(arms), 3),
+                "is_spawned": bool(t.get("IsSpawned", False)),
+                "status": status,
+                "tries": int(self.track_tries),
+                "last_reason": str(reason),
+                "wp": int(self.last_ghost_index),
+                "total_wps": int(len(self.ghost_frames)) if self.ghost_frames else 0,
+                "source": "live_telemetry"
+            }
+            tmp_path = self.live_hud_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            os.replace(tmp_path, self.live_hud_path)
+        except Exception:
+            pass
+
     def force_mod_reset(self):
         """Sends an immediate reset signal to the mod."""
         self._send_input(0.0, 0.0, 0.0, reset=True)
@@ -646,6 +696,13 @@ class ZeepkistEnv(gym.Env):
 
         if self.last_ghost_index > self.global_max_ghost_index:
             self.global_max_ghost_index = self.last_ghost_index
+
+        if self.episode_start_unity_time is None and self.last_telemetry and self.last_telemetry.get('IsSpawned', False):
+            self.episode_start_unity_time = float(self.last_telemetry.get('Time', 0.0) or 0.0)
+            self.episode_start_wall_time = time.time()
+
+        hud_status = "PAUSED" if getattr(self, "physics_paused", False) else ("FINISHED" if termination_reason == "Finished" else ("CRASHED" if terminated else "RACING"))
+        self._write_live_hud(steer_cmd, brake_cmd, arms_cmd, status=hud_status, reason=termination_reason, force=terminated)
 
         # Stuck / Slow Crawl Detection (after 3-2-1 countdown + initial rollout: steps > 200)
         speed = float(obs[6])
@@ -757,6 +814,14 @@ class ZeepkistEnv(gym.Env):
         self.last_steering = 0.0
         self.episode_reward = 0.0
         self.stuck_start_time = None
+        self.episode_start_unity_time = None
+        self.episode_start_wall_time = time.time()
+        cur_lvl = str(self.last_telemetry.get("LevelHash", "")) if self.last_telemetry else ""
+        if cur_lvl and cur_lvl != self._last_hud_track:
+            self._last_hud_track = cur_lvl
+            self.track_tries = 1
+        else:
+            self.track_tries += 1
         self.current_episode_frames = []
 
         pre_spawn_count = self.last_telemetry.get('SpawnCount', 0) if self.last_telemetry else 0
