@@ -442,11 +442,69 @@ namespace Zeepkist.Ai
             }
         }
 
+        private static string GetGhostCachePath(string hash)
+        {
+            string dir = Path.Combine(BepInEx.Paths.PluginPath, "ai", "ghost_cache");
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string safe = string.Concat(hash.Select(c => char.IsLetterOrDigit(c) || c == '_' || c == '-' ? c : '_'));
+            return Path.Combine(dir, safe + ".json");
+        }
+
         private static async Task FetchAndProcessGhost(string hash)
         {
             if (hash == "Unknown") return;
             try {
-                List<string> urls = await gtrClient.GetMultiPercentileGhostUrls(hash);
+                // 1. Check permanent local disk cache first (eliminates GTR API rate-limits & speeds up switching!)
+                string cachePath = GetGhostCachePath(hash);
+                if (File.Exists(cachePath)) {
+                    try {
+                        byte[] cachedBytes = File.ReadAllBytes(cachePath);
+                        if (cachedBytes != null && cachedBytes.Length > 200) {
+                            var obj = Newtonsoft.Json.Linq.JObject.Parse(Encoding.UTF8.GetString(cachedBytes));
+                            var jFrames = obj["Frames"] as Newtonsoft.Json.Linq.JArray;
+                            if (jFrames != null && jFrames.Count > 10) {
+                                var diskFrames = new List<GhostFrame>(jFrames.Count);
+                                foreach (var jf in jFrames) {
+                                    var p = jf["p"];
+                                    var r = jf["r"];
+                                    diskFrames.Add(new GhostFrame {
+                                        Time = (float)(jf["t"] ?? 0f),
+                                        Position = new Vector3((float)p[0], (float)p[1], (float)p[2]),
+                                        Rotation = new Quaternion((float)r[0], (float)r[1], (float)r[2], (float)r[3]),
+                                        Speed = (float)(jf["s"] ?? 0f),
+                                        ArmsUp = (bool)(jf["a"] ?? false),
+                                        Braking = (bool)(jf["b"] ?? false),
+                                    });
+                                }
+                                cachedFrames = diskFrames;
+                                cachedHash = hash;
+                                lock (ghostLock) { currentGhostBinary = cachedBytes; ghostReady = true; }
+                                staticLogger?.LogInfo($"[AI_CACHE] Loaded cached ghost+corridor for '{hash}' from disk ({diskFrames.Count} pts, 0 GTR API calls).");
+                                UnityMainThreadDispatcher.Instance().Enqueue(() => {
+                                    try {
+                                        if (visualizer != null && ShowGhostPath.Value) {
+                                            visualizer.UpdateLine(diskFrames.Select(f => f.Position).ToList());
+                                        }
+                                        InitializeCheckpoints();
+                                    } catch { }
+                                });
+                                return;
+                            }
+                        }
+                    } catch (Exception cex) {
+                        staticLogger?.LogWarning($"[AI_CACHE] Cache read failed for {hash}, falling back to GTR API: {cex.Message}");
+                    }
+                }
+
+                List<string> urls = null;
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    urls = await gtrClient.GetMultiPercentileGhostUrls(hash);
+                    if (urls != null && urls.Count > 0) break;
+                    if (attempt < 2) {
+                        staticLogger?.LogWarning($"[AI_DEBUG] GTR returned no ghost URLs for {hash} (attempt {attempt+1}/3); backing off 4s...");
+                        await Task.Delay(4000);
+                    }
+                }
                 if (urls == null || urls.Count == 0) {
                     staticLogger?.LogError($"[AI_DEBUG] No ghost URLs found for {hash}. AI tracking will be disabled.");
                     return;
@@ -1312,6 +1370,11 @@ namespace Zeepkist.Ai
             };
             byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(data));
             lock (ghostLock) { currentGhostBinary = bytes; ghostReady = true; }
+            try {
+                if (!string.IsNullOrEmpty(levelHash) && levelHash != "Unknown" && data_frames.Count > 10) {
+                    File.WriteAllBytes(GetGhostCachePath(levelHash), bytes);
+                }
+            } catch { }
         }
 
         private void OnApplicationQuit()

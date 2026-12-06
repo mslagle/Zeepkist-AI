@@ -11,6 +11,7 @@ PORT = 8080
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILEPATH = os.path.join(SCRIPT_DIR, "zeepkist_training.log")
 ABC_RESULTS_PATH = os.path.join(SCRIPT_DIR, "abc_results.json")
+ALL_GAME_TRACKS_PATH = os.path.join(SCRIPT_DIR, "all_game_tracks.json")
 LIVE_HUD_PATH = os.path.join(SCRIPT_DIR, "live_hud.json")
 BEPINEX_LOG_PATH = r"M:\SteamLibrary\steamapps\common\Zeepkist\BepInEx\LogOutput.log"
 _PARSE_CACHE_LOCK = threading.Lock()
@@ -35,8 +36,32 @@ EZ_BASELINE_TRACKS = {
 }
 
 
+_GAME_TRACK_META = None
+
+
+def _get_game_track_meta():
+    global _GAME_TRACK_META
+    if _GAME_TRACK_META is None:
+        meta = {}
+        if os.path.exists(ALL_GAME_TRACKS_PATH):
+            try:
+                with open(ALL_GAME_TRACKS_PATH, "r", encoding="utf-8") as f:
+                    for item in json.load(f):
+                        uid = str(item.get("uid", "")).strip()
+                        if uid:
+                            nm = str(item.get("name", uid)).replace("Level ", "").strip()
+                            meta[uid] = {"name": nm, "author": item.get("author")}
+            except Exception:
+                pass
+        _GAME_TRACK_META = meta
+    return _GAME_TRACK_META
+
+
 def _format_track_name(uid):
     u = str(uid or "").strip()
+    meta = _get_game_track_meta()
+    if u in meta:
+        return meta[u]["name"]
     m = re.match(r"^EZ0*(\d+)$", u, re.IGNORECASE)
     if m:
         return f"EZ-{int(m.group(1)):02d}"
@@ -104,7 +129,11 @@ def parse_track_progress():
             cur["recent_order"] = order_counter
         tracks[key] = cur
 
-    # Load abc_results.json (strictly verified pure-NN race outcomes for EZ, A, B, C)
+    # Seed all 120 official Adventure tracks from all_game_tracks.json first
+    for uid, meta in _get_game_track_meta().items():
+        upsert(uid, time_val=None, author_val=meta.get("author"), state="NOT_COMPLETED", bump_recent=False)
+
+    # Load abc_results.json (strictly verified pure-NN race outcomes across all tracks)
     if os.path.exists(ABC_RESULTS_PATH):
         try:
             with open(ABC_RESULTS_PATH, "r", encoding="utf-8") as f:
@@ -142,7 +171,12 @@ def parse_track_progress():
 
 
 def _lookup_author_time(uid):
-    if not uid or not os.path.exists(ABC_RESULTS_PATH):
+    if not uid:
+        return None
+    meta = _get_game_track_meta()
+    if uid in meta and meta[uid].get("author"):
+        return round(float(meta[uid]["author"]), 3)
+    if not os.path.exists(ABC_RESULTS_PATH):
         return None
     try:
         with open(ABC_RESULTS_PATH, "r", encoding="utf-8") as f:

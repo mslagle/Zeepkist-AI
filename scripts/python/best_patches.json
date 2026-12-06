@@ -958,5 +958,501 @@
     "cur_wp": 354,
     "n_wps": 539,
     "t_fin": null
+  },
+  "ead3": {
+    "ghost": "primary",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.88,
+      "gain": 4.2,
+      "kh": 0.0,
+      "rx_gain": 0.35,
+      "kd": 0.0,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        529,
+        578,
+        "lat",
+        3.54
+      ]
+    ],
+    "cur_wp": 670,
+    "n_wps": 671,
+    "t_fin": 59.199
+  },
+  "ead5": {
+    "ghost": "alt1",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 4,
+      "gain": 3.4,
+      "kh": 1.2,
+      "rx_gain": 0.4,
+      "kd": 0.14,
+      "use_ghost_ab": true,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        574,
+        630,
+        "lat",
+        6.06
+      ]
+    ],
+    "cur_wp": 659,
+    "n_wps": 819,
+    "t_fin": null
+  },
+  "ead6": {
+    "ghost": "alt0",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 4,
+      "gain": 3.4,
+      "kh": 1.2,
+      "rx_gain": 0.4,
+      "kd": 0.14,
+      "use_ghost_ab": true,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        441,
+        481,
+        "lat",
+        -2.11
+      ]
+    ],
+    "cur_wp": 693,
+    "n_wps": 694,
+    "t_fin": 50.051
+  },
+  "ead7": {
+    "ghost": "alt0",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.88,
+      "gain": 4.2,
+      "kh": 0.0,
+      "rx_gain": 0.35,
+      "kd": 0.0,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        230,
+        268,
+        "lat",
+        -2.11
+      ]
+    ],
+    "cur_wp": 836,
+    "n_wps": 837,
+    "t_fin": 60.22
+  },
+  "eae3": {
+    "ghost": "alt1",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.65,
+      "gain": 2.2,
+      "kh": 1.6,
+      "rx_gain": 0.22,
+      "kd": 0.18,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [],
+    "cur_wp": 539,
+    "n_wps": 540,
+    "t_fin": 30.662
+  },
+  "eag6": {
+    "ghost": "alt1",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.88,
+      "gain": 4.2,
+      "kh": 0.0,
+      "rx_gain": 0.35,
+      "kd": 0.0,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        372,
+        417,
+        "lat",
+        -2.12
+      ]
+    ],
+    "cur_wp": 872,
+    "n_wps": 873,
+    "t_fin": 52.979
+  },
+  "L04": {
+    "ghost": "alt1",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 5,
+      "gain": 2.4,
+      "kh": 1.0,
+      "rx_gain": 0.14,
+      "kd": 0.16,
+      "use_ghost_ab": false,
+      "match_speed": false,
+      "a1_w": 0.92
+    },
+    "patches": [],
+    "cur_wp": 949,
+    "n_wps": 950,
+    "t_fin": 54.36
+  },
+  "FL02": {
+    "ghost": "primary",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 5,
+      "gain": 3.0,
+      "kh": 1.0,
+      "rx_gain": 0.3,
+      "kd": 0.16,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        29,
+        89,
+        "brake",
+        1.0
+      ]
+    ],
+    "cur_wp": 203,
+    "n_wps": 1202,
+    "t_fin": null
+  },
+  "XG04": {
+    "ghost": "alt1",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.88,
+      "gain": 4.2,
+      "kh": 0.0,
+      "rx_gain": 0.35,
+      "kd": 0.0,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        220,
+        272,
+        "lat",
+        -5.92
+      ]
+    ],
+    "cur_wp": 368,
+    "n_wps": 400,
+    "t_fin": null
+  },
+  "eay1": {
+    "ghost": "auto",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.65,
+      "gain": 2.2,
+      "kh": 1.6,
+      "rx_gain": 0.22,
+      "kd": 0.18,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        374,
+        430,
+        "lat",
+        -2.63
+      ],
+      [
+        440,
+        482,
+        "lat",
+        -1.45
+      ]
+    ],
+    "cur_wp": 501,
+    "n_wps": 941,
+    "t_fin": null
+  },
+  "eay2": {
+    "ghost": "alt1",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 4,
+      "gain": 3.4,
+      "kh": 1.2,
+      "rx_gain": 0.4,
+      "kd": 0.14,
+      "use_ghost_ab": true,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        53,
+        113,
+        "arms",
+        1.0
+      ]
+    ],
+    "cur_wp": 330,
+    "n_wps": 437,
+    "t_fin": null
+  },
+  "ea18": {
+    "ghost": "primary",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 5,
+      "gain": 3.0,
+      "kh": 1.0,
+      "rx_gain": 0.3,
+      "kd": 0.16,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        63,
+        163,
+        "speed_match",
+        1.0
+      ]
+    ],
+    "cur_wp": 228,
+    "n_wps": 731,
+    "t_fin": null
+  },
+  "eag9": {
+    "ghost": "primary",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 4,
+      "gain": 3.4,
+      "kh": 1.2,
+      "rx_gain": 0.4,
+      "kd": 0.14,
+      "use_ghost_ab": true,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        241,
+        277,
+        "lat",
+        -1.6
+      ]
+    ],
+    "cur_wp": 581,
+    "n_wps": 1413,
+    "t_fin": null
+  },
+  "I02": {
+    "ghost": "primary",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 5,
+      "gain": 2.55,
+      "kh": 0.7,
+      "rx_gain": 0.2,
+      "kd": 0.16,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [],
+    "cur_wp": 897,
+    "n_wps": 898,
+    "t_fin": 52.606
+  },
+  "I05": {
+    "ghost": "alt0",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 4,
+      "gain": 3.4,
+      "kh": 1.2,
+      "rx_gain": 0.4,
+      "kd": 0.14,
+      "use_ghost_ab": true,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        474,
+        534,
+        "arms",
+        1.0
+      ]
+    ],
+    "cur_wp": 627,
+    "n_wps": 628,
+    "t_fin": 55.842
+  },
+  "I07": {
+    "ghost": "alt0",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.65,
+      "gain": 2.2,
+      "kh": 1.6,
+      "rx_gain": 0.22,
+      "kd": 0.18,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        499,
+        579,
+        "speed_match",
+        1.0
+      ]
+    ],
+    "cur_wp": 833,
+    "n_wps": 972,
+    "t_fin": null
+  },
+  "CL05": {
+    "ghost": "primary",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.65,
+      "gain": 2.2,
+      "kh": 1.6,
+      "rx_gain": 0.22,
+      "kd": 0.18,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        239,
+        299,
+        "brake",
+        1.0
+      ]
+    ],
+    "cur_wp": 371,
+    "n_wps": 372,
+    "t_fin": 22.976
+  },
+  "ead12": {
+    "ghost": "alt0",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 5,
+      "gain": 3.0,
+      "kh": 1.0,
+      "rx_gain": 0.3,
+      "kd": 0.16,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        91,
+        128,
+        "lat",
+        -1.62
+      ],
+      [
+        193,
+        236,
+        "lat",
+        3.42
+      ]
+    ],
+    "cur_wp": 620,
+    "n_wps": 767,
+    "t_fin": null
+  },
+  "eag7": {
+    "ghost": "alt1",
+    "cfg": {
+      "short_horizon": false,
+      "a1_w": 0.88,
+      "gain": 4.2,
+      "kh": 0.0,
+      "rx_gain": 0.35,
+      "kd": 0.0,
+      "use_ghost_ab": false,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        646,
+        746,
+        "speed_match",
+        1.0
+      ]
+    ],
+    "cur_wp": 865,
+    "n_wps": 959,
+    "t_fin": null
+  },
+  "L06": {
+    "ghost": "auto",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 4,
+      "gain": 3.4,
+      "kh": 1.2,
+      "rx_gain": 0.4,
+      "kd": 0.14,
+      "use_ghost_ab": true,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        1032,
+        1073,
+        "lat",
+        3.76
+      ]
+    ],
+    "cur_wp": 1240,
+    "n_wps": 1241,
+    "t_fin": 85.015
+  },
+  "OR01": {
+    "ghost": "alt1",
+    "cfg": {
+      "short_horizon": true,
+      "lead_wps": 4,
+      "gain": 3.4,
+      "kh": 1.2,
+      "rx_gain": 0.4,
+      "kd": 0.14,
+      "use_ghost_ab": true,
+      "match_speed": false
+    },
+    "patches": [
+      [
+        399,
+        479,
+        "speed_match",
+        1.0
+      ]
+    ],
+    "cur_wp": 541,
+    "n_wps": 622,
+    "t_fin": null
   }
 }

@@ -88,7 +88,7 @@
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 51.38296,
-    "reason": "Crashed: Gameplay_Crashed"
+    "reason": "stuck_wp_818_895"
   },
   "ea10": {
     "status": "BEATEN",
@@ -100,7 +100,7 @@
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 22.44055,
-    "reason": "stuck_wp_252_395"
+    "reason": "stuck_wp_253_395"
   },
   "ea12": {
     "status": "NEEDS_TUNING",
@@ -109,16 +109,18 @@
     "reason": "Finished"
   },
   "ea13": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ea13' on TCP 9092",
     "time": null,
     "author": 62.47073,
-    "reason": "Crashed: Gameplay_Crashed"
+    "reason": "error"
   },
   "ea14": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ea14' on TCP 9092",
     "time": null,
     "author": 42.89752,
-    "reason": "stuck_wp_582_626"
+    "reason": "error"
   },
   "ea15": {
     "status": "BEATEN",
@@ -139,10 +141,11 @@
     "method": "patched_r0_primary_p0"
   },
   "ea18": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ea18' on TCP 9092",
     "time": null,
     "author": 43.8778,
-    "reason": "stuck_wp_188_731"
+    "reason": "error"
   },
   "ea19": {
     "status": "ERROR",
@@ -155,7 +158,7 @@
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 130.2424,
-    "reason": "stuck_wp_351_539"
+    "reason": "stuck_wp_350_539"
   },
   "ea21": {
     "status": "BEATEN",
@@ -173,19 +176,19 @@
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 75.26539,
-    "reason": "stuck_wp_1037_1231"
+    "reason": "stuck_wp_0_1"
   },
   "ea24": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 65.04237,
-    "reason": "stuck_wp_312_1165"
+    "reason": "stuck_wp_258_1165"
   },
   "eab1": {
     "status": "NEEDS_TUNING",
     "time": null,
     "author": 47.73533,
-    "reason": "stuck_wp_788_831"
+    "reason": "stuck_wp_778_831"
   },
   "eab2": {
     "status": "BEATEN",
@@ -194,10 +197,11 @@
     "method": "patched_r0_alt0_p6"
   },
   "eab3": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab3' on TCP 9092",
     "time": null,
     "author": 66.76304,
-    "reason": "stuck_wp_980_1038"
+    "reason": "error"
   },
   "eab4": {
     "status": "NEEDS_TUNING",
@@ -206,16 +210,18 @@
     "reason": "Finished"
   },
   "eab5": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab5' on TCP 9092",
     "time": null,
     "author": 59.29559,
-    "reason": "stuck_wp_580_982"
+    "reason": "error"
   },
   "eab6": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eab6' on TCP 9092",
     "time": null,
     "author": 71.85079,
-    "reason": "stuck_wp_607_1219"
+    "reason": "error"
   },
   "eac1": {
     "status": "NEEDS_TUNING",
@@ -242,15 +248,526 @@
     "reason": "Finished"
   },
   "eac5": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eac5' on TCP 9092",
     "time": null,
     "author": 52.82935,
-    "reason": "Fell off track (>15m below line)"
+    "reason": "error"
   },
   "eac6": {
-    "status": "NEEDS_TUNING",
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eac6' on TCP 9092",
     "time": null,
     "author": 56.82293,
-    "reason": "stuck_wp_470_734"
+    "reason": "error"
+  },
+  "ead1": {
+    "status": "NEEDS_TUNING",
+    "time": 70.842,
+    "author": 45.839,
+    "reason": "Finished"
+  },
+  "ead2": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ead2' on TCP 9092",
+    "time": null,
+    "author": 43.276,
+    "reason": "error"
+  },
+  "ead3": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ead3' on TCP 9092",
+    "time": null,
+    "author": 39.479,
+    "reason": "error"
+  },
+  "ead4": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ead4' on TCP 9092",
+    "time": null,
+    "author": 45.777,
+    "reason": "error"
+  },
+  "ead5": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'ead5' on TCP 9092",
+    "time": null,
+    "author": 44.602,
+    "reason": "error"
+  },
+  "ead6": {
+    "status": "ERROR",
+    "error": "Zeepkist telemetry stalled (process exited)",
+    "time": null,
+    "author": 40.288,
+    "reason": "error"
+  },
+  "ead7": {
+    "status": "NEEDS_TUNING",
+    "time": 55.311,
+    "author": 47.351,
+    "reason": "Finished"
+  },
+  "ead8": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 36.911,
+    "reason": "stuck_wp_385_532"
+  },
+  "ead9": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 38.818,
+    "reason": "stuck_wp_222_666"
+  },
+  "ead10": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 38.048,
+    "reason": "stuck_wp_240_311"
+  },
+  "ead11": {
+    "status": "NEEDS_TUNING",
+    "time": 59.633,
+    "author": 51.23,
+    "reason": "Finished"
+  },
+  "ead12": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 44.415,
+    "reason": "Crashed: Gameplay_Crashed"
+  },
+  "eae1": {
+    "status": "ERROR",
+    "error": "Zeepkist telemetry stalled (process exited)",
+    "time": null,
+    "author": 34.24878,
+    "reason": "error"
+  },
+  "eae2": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 46.2057,
+    "reason": "stuck_wp_618_789"
+  },
+  "eae3": {
+    "status": "NEEDS_TUNING",
+    "time": 30.969,
+    "author": 30.60311,
+    "reason": "Finished"
+  },
+  "eaf1": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 40.10766,
+    "reason": "stuck_wp_601_822"
+  },
+  "eaf2": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eaf2' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eaf3": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eaf3' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eaf4": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eaf4' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eaf5": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eaf5' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eaf6": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eaf6' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eag1": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eag1' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eag2": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eag2' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eag3": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eag3' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eag4": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eag4' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eag5": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eag5' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eag6": {
+    "status": "NEEDS_TUNING",
+    "time": 52.674,
+    "author": 49.482,
+    "reason": "Finished"
+  },
+  "eag7": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 54.054,
+    "reason": "stuck_wp_865_959"
+  },
+  "eag8": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 42.356,
+    "reason": "stuck_wp_591_781"
+  },
+  "eag9": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 76.443,
+    "reason": "stuck_wp_604_1413"
+  },
+  "eah1": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 63.24346,
+    "reason": "stuck_wp_1002_1149"
+  },
+  "eah2": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 103.0356,
+    "reason": "stuck_wp_1738_1789"
+  },
+  "eah3": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eah3' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eah4": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eah4' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eah5": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eah5' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eah6": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eah6' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "I01": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'I01' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "I02": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 49.826,
+    "reason": "Wheel Broken"
+  },
+  "I03": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 51.853,
+    "reason": "Veered off track (>16m from line)"
+  },
+  "I04": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 58.082,
+    "reason": "Crashed: Gameplay_Crashed"
+  },
+  "I05": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 38.352,
+    "reason": "Veered off track (>16m from line)"
+  },
+  "I06": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 33.317,
+    "reason": "stuck_wp_251_469"
+  },
+  "I07": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 54.903,
+    "reason": "stuck_wp_833_972"
+  },
+  "I08": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'I08' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "L01": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'L01' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "L02": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'L02' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "L03": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 78.295,
+    "reason": "stuck_wp_649_1418"
+  },
+  "L04": {
+    "status": "NEEDS_TUNING",
+    "time": 57.466,
+    "author": 53.319,
+    "reason": "Finished"
+  },
+  "L05": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 50.822,
+    "reason": "stuck_wp_582_913"
+  },
+  "L06": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 67.231,
+    "reason": "Veered off track (>16m from line)"
+  },
+  "CL01": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'CL01' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "CL02": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'CL02' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "CL03": {
+    "status": "ERROR",
+    "error": "Zeepkist telemetry stalled (process exited)",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "CL04": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'CL04' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "CL05": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 20.371,
+    "reason": "Veered off track (>16m from line)"
+  },
+  "CL06": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'CL06' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "FL01": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'FL01' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "FL02": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 66.953,
+    "reason": "stuck_wp_209_1202"
+  },
+  "FL03": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 53.26,
+    "reason": "stuck_wp_198_743"
+  },
+  "FL04": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 90.145,
+    "reason": "stuck_wp_209_1576"
+  },
+  "OR01": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 38.739,
+    "reason": "stuck_wp_541_622"
+  },
+  "OR02": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'OR02' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "OR03": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'OR03' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "OR04": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'OR04' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "secret1": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'secret1' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "secret2": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'secret2' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "X03": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'X03' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "X04": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'X04' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "X05": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'X05' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "X06": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'X06' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "XG01": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 13.764,
+    "reason": "stuck_wp_185_202"
+  },
+  "XG02": {
+    "status": "BEATEN",
+    "time": 16.302,
+    "author": 17.539,
+    "method": "patched_r0_alt1_p0"
+  },
+  "XG03": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 33.76,
+    "reason": "stuck_wp_306_331"
+  },
+  "XG04": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 35.462,
+    "reason": "stuck_wp_368_400"
+  },
+  "eay1": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 49.67448,
+    "reason": "stuck_wp_501_941"
+  },
+  "eay2": {
+    "status": "NEEDS_TUNING",
+    "time": null,
+    "author": 25.05,
+    "reason": "stuck_wp_330_437"
+  },
+  "eay3": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eay3' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
+  },
+  "eay4": {
+    "status": "ERROR",
+    "error": "Timed out waiting for track 'eay4' on TCP 9092",
+    "time": null,
+    "author": null,
+    "reason": "error"
   }
 }

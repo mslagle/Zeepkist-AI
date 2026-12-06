@@ -602,7 +602,7 @@ def solve_single_track(uid, no_launch=False, track_timeout=600.0, complete_only=
         crash_wps = []
         dag_obs, dag_act = [], []
         tr_obs, tr_act = build_weighted_bc_dataset(obs_l, act_l, wp_l, patches, crash_wps)
-        finetune_bc(env, model, tr_obs, tr_act, epochs=140, lr=2.2e-3, augment=True, replay_uid=uid)
+        finetune_bc(env, model, tr_obs, tr_act, epochs=180, lr=2.2e-3, augment=True, replay_uid=uid)
 
         best_verify_state = None
         last_reason = None
@@ -645,7 +645,7 @@ def solve_single_track(uid, no_launch=False, track_timeout=600.0, complete_only=
                 if dag_obs:
                     tr_obs = tr_obs + dag_obs
                     tr_act = tr_act + dag_act
-                finetune_bc(env, model, tr_obs, tr_act, epochs=90, lr=8.5e-4, augment=True, replay_uid=uid)
+                finetune_bc(env, model, tr_obs, tr_act, epochs=110, lr=8.5e-4, augment=True, replay_uid=uid)
 
         # 5. Surgical Live PPO Speed-Optimization Burst (Phase 2 AT chasing only)
         if not complete_only:
@@ -675,6 +675,7 @@ def load_all_game_tracks():
         num = int(num_m.group(1)) if num_m else 0
         s_idx = series_order.index(pref) if pref in series_order else 99
         return (s_idx, num, item["uid"])
+    data = [d for d in data if not str(d.get("uid", "")).upper().startswith("XG")]
     data.sort(key=sort_key)
     return [d["uid"] for d in data]
 
@@ -714,10 +715,13 @@ def main():
 
         if args.complete_first and uncompleted:
             phase = 1
-            queue = uncompleted
+            # Try never-attempted OR previously-errored (e.g. GTR rate-limited) tracks first before retrying stuck maps!
+            untried = [u for u in uncompleted if u not in results or results.get(u, {}).get("status") == "ERROR"]
+            retried = [u for u in uncompleted if u not in untried]
+            queue = untried + retried
             completed_cnt = len(track_list) - len(uncompleted)
             at_cnt = len(track_list) - len(unbeaten)
-            print(f"\n================ PHASE 1 (COMPLETE ALL) CYCLE #{cycle} ({completed_cnt}/{len(track_list)} COMPLETED | {at_cnt} AT BROKEN) ================", flush=True)
+            print(f"\n================ PHASE 1 (COMPLETE ALL) CYCLE #{cycle} ({completed_cnt}/{len(track_list)} COMPLETED | {at_cnt} AT BROKEN | {len(untried)} UNTRIED/ERR) ================", flush=True)
         else:
             phase = 2
             queue = unbeaten
