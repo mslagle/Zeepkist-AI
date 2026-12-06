@@ -1,0 +1,602 @@
+[
+  {
+    "uid": "ea1",
+    "name": "Level A-01",
+    "author": 40.108
+  },
+  {
+    "uid": "ea2",
+    "name": "Level A-02",
+    "author": 24.155
+  },
+  {
+    "uid": "ea3",
+    "name": "Level A-03",
+    "author": 67.27
+  },
+  {
+    "uid": "ea4",
+    "name": "Level A-04",
+    "author": 57.825
+  },
+  {
+    "uid": "ea5",
+    "name": "Level A-05",
+    "author": 18.934
+  },
+  {
+    "uid": "ea6",
+    "name": "Level A-06",
+    "author": 46.049
+  },
+  {
+    "uid": "ea7",
+    "name": "Level A-07",
+    "author": 63.097
+  },
+  {
+    "uid": "ea8",
+    "name": "Level A-08",
+    "author": 28.598
+  },
+  {
+    "uid": "ea9",
+    "name": "Level A-09",
+    "author": 51.383
+  },
+  {
+    "uid": "ea10",
+    "name": "Level A-10",
+    "author": 71.438
+  },
+  {
+    "uid": "ea11",
+    "name": "Level A-11",
+    "author": 22.441
+  },
+  {
+    "uid": "ea12",
+    "name": "Level A-12",
+    "author": 47.402
+  },
+  {
+    "uid": "ea13",
+    "name": "Level A-13",
+    "author": 62.471
+  },
+  {
+    "uid": "ea14",
+    "name": "Level A-14",
+    "author": 42.898
+  },
+  {
+    "uid": "ea15",
+    "name": "Level A-15",
+    "author": 23.993
+  },
+  {
+    "uid": "ea16",
+    "name": "Level A-16",
+    "author": 36.981
+  },
+  {
+    "uid": "ea17",
+    "name": "Level A-17",
+    "author": 38.901
+  },
+  {
+    "uid": "ea18",
+    "name": "Level A-18",
+    "author": 43.878
+  },
+  {
+    "uid": "ea19",
+    "name": "Level A-19",
+    "author": 56.213
+  },
+  {
+    "uid": "ea20",
+    "name": "Level A-20",
+    "author": 130.242
+  },
+  {
+    "uid": "ea21",
+    "name": "Level A-21",
+    "author": 13.558
+  },
+  {
+    "uid": "ea22",
+    "name": "Level A-22",
+    "author": 67.312
+  },
+  {
+    "uid": "ea23",
+    "name": "Level A-23",
+    "author": 75.265
+  },
+  {
+    "uid": "ea24",
+    "name": "Level A-24",
+    "author": 65.042
+  },
+  {
+    "uid": "eab1",
+    "name": "Level B-01",
+    "author": 47.735
+  },
+  {
+    "uid": "eab2",
+    "name": "Level B-02",
+    "author": 57.358
+  },
+  {
+    "uid": "eab3",
+    "name": "Level B-03",
+    "author": 66.763
+  },
+  {
+    "uid": "eab4",
+    "name": "Level B-04",
+    "author": 58.238
+  },
+  {
+    "uid": "eab5",
+    "name": "Level B-05",
+    "author": 59.296
+  },
+  {
+    "uid": "eab6",
+    "name": "Level B-06",
+    "author": 71.851
+  },
+  {
+    "uid": "eac1",
+    "name": "Level C-01",
+    "author": 21.862
+  },
+  {
+    "uid": "eac2",
+    "name": "Level C-02",
+    "author": 42.741
+  },
+  {
+    "uid": "eac3",
+    "name": "Level C-03",
+    "author": 50.772
+  },
+  {
+    "uid": "eac4",
+    "name": "Level C-04",
+    "author": 65.514
+  },
+  {
+    "uid": "eac5",
+    "name": "Level C-05",
+    "author": 52.829
+  },
+  {
+    "uid": "eac6",
+    "name": "Level C-06",
+    "author": 56.823
+  },
+  {
+    "uid": "CL01",
+    "name": "Level CL-01",
+    "author": 34.642
+  },
+  {
+    "uid": "CL02",
+    "name": "Level CL-02",
+    "author": 51.962
+  },
+  {
+    "uid": "CL03",
+    "name": "Level CL-03",
+    "author": 13.635
+  },
+  {
+    "uid": "CL04",
+    "name": "Level CL-04",
+    "author": 43.083
+  },
+  {
+    "uid": "CL05",
+    "name": "Level CL-05",
+    "author": 20.371
+  },
+  {
+    "uid": "CL06",
+    "name": "Level CL-06",
+    "author": 54.831
+  },
+  {
+    "uid": "ead1",
+    "name": "Level D-01",
+    "author": 45.839
+  },
+  {
+    "uid": "ead2",
+    "name": "Level D-02",
+    "author": 43.276
+  },
+  {
+    "uid": "ead3",
+    "name": "Level D-03",
+    "author": 39.479
+  },
+  {
+    "uid": "ead4",
+    "name": "Level D-04",
+    "author": 45.777
+  },
+  {
+    "uid": "ead5",
+    "name": "Level D-05",
+    "author": 44.602
+  },
+  {
+    "uid": "ead6",
+    "name": "Level D-06",
+    "author": 40.288
+  },
+  {
+    "uid": "ead7",
+    "name": "Level D-07",
+    "author": 47.351
+  },
+  {
+    "uid": "ead8",
+    "name": "Level D-08",
+    "author": 36.911
+  },
+  {
+    "uid": "ead9",
+    "name": "Level D-09",
+    "author": 38.818
+  },
+  {
+    "uid": "ead10",
+    "name": "Level D-10",
+    "author": 38.048
+  },
+  {
+    "uid": "ead11",
+    "name": "Level D-11",
+    "author": 51.23
+  },
+  {
+    "uid": "ead12",
+    "name": "Level D-12",
+    "author": 44.415
+  },
+  {
+    "uid": "eae1",
+    "name": "Level E-01",
+    "author": 34.249
+  },
+  {
+    "uid": "eae2",
+    "name": "Level E-02",
+    "author": 46.206
+  },
+  {
+    "uid": "eae3",
+    "name": "Level E-03",
+    "author": 30.603
+  },
+  {
+    "uid": "EZ01",
+    "name": "Level EZ-01",
+    "author": 23.311
+  },
+  {
+    "uid": "EZ02",
+    "name": "Level EZ-02",
+    "author": 33.718
+  },
+  {
+    "uid": "EZ03",
+    "name": "Level EZ-03",
+    "author": 43.979
+  },
+  {
+    "uid": "EZ04",
+    "name": "Level EZ-04",
+    "author": 47.512
+  },
+  {
+    "uid": "EZ05",
+    "name": "Level EZ-05",
+    "author": 37.746
+  },
+  {
+    "uid": "EZ06",
+    "name": "Level EZ-06",
+    "author": 27.66
+  },
+  {
+    "uid": "eaf1",
+    "name": "Level F-01",
+    "author": 66.713
+  },
+  {
+    "uid": "eaf2",
+    "name": "Level F-02",
+    "author": 53.352
+  },
+  {
+    "uid": "eaf3",
+    "name": "Level F-03",
+    "author": 47.457
+  },
+  {
+    "uid": "eaf4",
+    "name": "Level F-04",
+    "author": 57.527
+  },
+  {
+    "uid": "eaf5",
+    "name": "Level F-05",
+    "author": 65.14
+  },
+  {
+    "uid": "eaf6",
+    "name": "Level F-06",
+    "author": 85.728
+  },
+  {
+    "uid": "FL01",
+    "name": "Level FL-01",
+    "author": 50.841
+  },
+  {
+    "uid": "FL02",
+    "name": "Level FL-02",
+    "author": 66.953
+  },
+  {
+    "uid": "FL03",
+    "name": "Level FL-03",
+    "author": 53.26
+  },
+  {
+    "uid": "FL04",
+    "name": "Level FL-04",
+    "author": 90.145
+  },
+  {
+    "uid": "eag1",
+    "name": "Level G-01",
+    "author": 45.935
+  },
+  {
+    "uid": "eag2",
+    "name": "Level G-02",
+    "author": 47.921
+  },
+  {
+    "uid": "eag3",
+    "name": "Level G-03",
+    "author": 61.971
+  },
+  {
+    "uid": "eag4",
+    "name": "Level G-04",
+    "author": 49.429
+  },
+  {
+    "uid": "eag5",
+    "name": "Level G-05",
+    "author": 40.767
+  },
+  {
+    "uid": "eag6",
+    "name": "Level G-06",
+    "author": 49.482
+  },
+  {
+    "uid": "eag7",
+    "name": "Level G-07",
+    "author": 54.054
+  },
+  {
+    "uid": "eag8",
+    "name": "Level G-08",
+    "author": 42.356
+  },
+  {
+    "uid": "eag9",
+    "name": "Level G-09",
+    "author": 76.443
+  },
+  {
+    "uid": "eah1",
+    "name": "Level H-01",
+    "author": 63.243
+  },
+  {
+    "uid": "eah2",
+    "name": "Level H-02",
+    "author": 103.036
+  },
+  {
+    "uid": "eah3",
+    "name": "Level H-03",
+    "author": 56.476
+  },
+  {
+    "uid": "eah4",
+    "name": "Level H-04",
+    "author": 36.299
+  },
+  {
+    "uid": "eah5",
+    "name": "Level H-05",
+    "author": 45.5
+  },
+  {
+    "uid": "eah6",
+    "name": "Level H-06",
+    "author": 59.797
+  },
+  {
+    "uid": "I01",
+    "name": "Level I-01",
+    "author": 45.508
+  },
+  {
+    "uid": "I02",
+    "name": "Level I-02",
+    "author": 49.826
+  },
+  {
+    "uid": "I03",
+    "name": "Level I-03",
+    "author": 51.853
+  },
+  {
+    "uid": "I04",
+    "name": "Level I-04",
+    "author": 58.082
+  },
+  {
+    "uid": "I05",
+    "name": "Level I-05",
+    "author": 38.352
+  },
+  {
+    "uid": "I06",
+    "name": "Level I-06",
+    "author": 33.317
+  },
+  {
+    "uid": "I07",
+    "name": "Level I-07",
+    "author": 54.903
+  },
+  {
+    "uid": "I08",
+    "name": "Level I-08",
+    "author": 47.321
+  },
+  {
+    "uid": "L01",
+    "name": "Level L-01",
+    "author": 45.773
+  },
+  {
+    "uid": "L02",
+    "name": "Level L-02",
+    "author": 35.149
+  },
+  {
+    "uid": "L03",
+    "name": "Level L-03",
+    "author": 78.295
+  },
+  {
+    "uid": "L04",
+    "name": "Level L-04",
+    "author": 53.319
+  },
+  {
+    "uid": "L05",
+    "name": "Level L-05",
+    "author": 50.822
+  },
+  {
+    "uid": "L06",
+    "name": "Level L-06",
+    "author": 67.231
+  },
+  {
+    "uid": "OR01",
+    "name": "Level OR-01",
+    "author": 38.739
+  },
+  {
+    "uid": "OR02",
+    "name": "Level OR-02",
+    "author": 72.861
+  },
+  {
+    "uid": "OR03",
+    "name": "Level OR-03",
+    "author": 66.24
+  },
+  {
+    "uid": "OR04",
+    "name": "Level OR-04",
+    "author": 70.269
+  },
+  {
+    "uid": "secret1",
+    "name": "Level X-01",
+    "author": 59.925
+  },
+  {
+    "uid": "secret2",
+    "name": "Level X-02",
+    "author": 117.827
+  },
+  {
+    "uid": "X03",
+    "name": "Level X-03",
+    "author": 174.939
+  },
+  {
+    "uid": "X04",
+    "name": "Level X-04",
+    "author": 58.062
+  },
+  {
+    "uid": "X05",
+    "name": "Level X-05",
+    "author": 59.48
+  },
+  {
+    "uid": "X06",
+    "name": "Level X-06",
+    "author": 65.919
+  },
+  {
+    "uid": "XG01",
+    "name": "Level XG-01",
+    "author": 13.764
+  },
+  {
+    "uid": "XG02",
+    "name": "Level XG-02",
+    "author": 17.539
+  },
+  {
+    "uid": "XG03",
+    "name": "Level XG-03",
+    "author": 33.76
+  },
+  {
+    "uid": "XG04",
+    "name": "Level XG-04",
+    "author": 35.462
+  },
+  {
+    "uid": "eay1",
+    "name": "Level Y-01",
+    "author": 49.674
+  },
+  {
+    "uid": "eay2",
+    "name": "Level Y-02",
+    "author": 25.05
+  },
+  {
+    "uid": "eay3",
+    "name": "Level Y-03",
+    "author": 29.422
+  },
+  {
+    "uid": "eay4",
+    "name": "Level Y-04",
+    "author": 47.595
+  }
+]

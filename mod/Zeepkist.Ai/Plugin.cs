@@ -80,7 +80,10 @@ namespace Zeepkist.Ai
         private static int trackTries = 0;
         private static volatile bool pendingReset = false;
         private static volatile bool isPhysicsPaused = false;
+        private static volatile float requestedSpeed = 0f;
         private static volatile string pendingTrackLoad = null;
+        private static volatile bool isSwitchingTrack = false;
+        private static volatile bool pendingGhostFetch = false;
         private static int spawnCount = 0;
 
         private static GtrClient.GtrClient gtrClient;
@@ -281,6 +284,10 @@ namespace Zeepkist.Ai
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             Logger.LogInfo($"[AI_SCENE] Scene Loaded: '{scene.name}' (BuildIndex: {scene.buildIndex})");
+            if (scene.name == "GameScene")
+            {
+                isSwitchingTrack = false;
+            }
             if (!hasAutoLoaded && !string.IsNullOrEmpty(autoTrackName) && (scene.name.IndexOf("menu", StringComparison.OrdinalIgnoreCase) >= 0 || scene.name.IndexOf("main", StringComparison.OrdinalIgnoreCase) >= 0))
             {
                 hasAutoLoaded = true;
@@ -293,6 +300,20 @@ namespace Zeepkist.Ai
         {
             EnableAi.Value = true;
             Logger.LogInfo($"[AI_AUTO] Initiating auto-load for track: '{track}'");
+
+            if (SceneManager.GetActiveScene().name == "GameScene")
+            {
+                Logger.LogInfo("[AI_SWITCH] Bouncing through '3D_MainMenu' to cleanly unload previous GameScene...");
+                SceneManager.LoadScene("3D_MainMenu");
+                for (int w = 0; w < 30; w++)
+                {
+                    yield return new WaitForSeconds(0.1f);
+                    if (SceneManager.GetActiveScene().name == "3D_MainMenu") break;
+                }
+                yield return Resources.UnloadUnusedAssets();
+                GC.Collect();
+                yield return new WaitForSeconds(0.25f);
+            }
 
             LevelScriptableObject targetLevel = null;
 
@@ -379,11 +400,13 @@ namespace Zeepkist.Ai
                 }
                 else
                 {
+                    isSwitchingTrack = false;
                     Logger.LogWarning($"[AI_AUTO] Could not resolve level for '{track}' after 10 seconds.");
                 }
             }
             catch (Exception ex)
             {
+                isSwitchingTrack = false;
                 Logger.LogError($"[AI_AUTO] Failed to auto-load track '{track}': {ex.Message}");
             }
         }
@@ -529,10 +552,12 @@ namespace Zeepkist.Ai
                                 byte[] dataToSend = null;
                                 lock (ghostLock) { dataToSend = currentGhostBinary; }
                                 if (dataToSend == null) {
-                                    staticLogger?.LogInfo("[AI_DEBUG] Python connected to TCP port but ghost not ready yet. Triggering fetch now...");
-                                    TriggerGhostFetch();
+                                    staticLogger?.LogInfo("[AI_DEBUG] Python connected to TCP port; waiting for main-thread ghost preparation...");
                                     for (int wait = 0; wait < 40; wait++) {
                                         if (isShuttingDown) break;
+                                        if (!isSwitchingTrack) {
+                                            pendingGhostFetch = true;
+                                        }
                                         await Task.Delay(250);
                                         lock (ghostLock) { dataToSend = currentGhostBinary; }
                                         if (dataToSend != null) break;
@@ -702,6 +727,11 @@ namespace Zeepkist.Ai
                                     lock (targetLock) { latestTargetPositions = data.p; }
                                     CurrentInput.TrainingTime = data.t;
                                     isPhysicsPaused = data.pause;
+                                    if (data.speed > 0.1f)
+                                    {
+                                        float clamped = data.speed < 0.5f ? 0.5f : (data.speed > 4.0f ? 4.0f : data.speed);
+                                        requestedSpeed = clamped;
+                                    }
                                     if (!string.IsNullOrEmpty(data.track))
                                     {
                                         pendingTrackLoad = data.track;
@@ -761,6 +791,8 @@ namespace Zeepkist.Ai
             if (pendingTrackLoad != null) {
                 string nextTrack = pendingTrackLoad;
                 pendingTrackLoad = null;
+                isSwitchingTrack = true;
+                pendingGhostFetch = false;
                 isPhysicsPaused = false;
                 Time.timeScale = 1.0f;
                 lock (ghostLock) {
@@ -775,12 +807,22 @@ namespace Zeepkist.Ai
                 StartCoroutine(AutoLoadTrackCoroutine(nextTrack));
             }
 
+            if (pendingGhostFetch && !isSwitchingTrack) {
+                pendingGhostFetch = false;
+                byte[] existing = null;
+                lock (ghostLock) { existing = currentGhostBinary; }
+                if (existing == null) {
+                    TriggerGhostFetch();
+                }
+            }
+
             if (EnableAi.Value) {
                 bool alive = (DateTime.Now - lastInputTime).TotalSeconds <= 30.0;
+                float targetSpeed = (requestedSpeed > 0.1f) ? requestedSpeed : GameSpeed.Value;
                 if (isPhysicsPaused && alive) {
                     if (Time.timeScale != 0f) Time.timeScale = 0f;
                 } else {
-                    if (Time.timeScale != GameSpeed.Value) Time.timeScale = GameSpeed.Value;
+                    if (Time.timeScale != targetSpeed) Time.timeScale = targetSpeed;
                 }
             }
 
@@ -805,8 +847,9 @@ namespace Zeepkist.Ai
                 return;
             }
 
-            if (Time.timeScale != GameSpeed.Value) {
-                Time.timeScale = GameSpeed.Value;
+            float fixedTargetSpeed = (requestedSpeed > 0.1f) ? requestedSpeed : GameSpeed.Value;
+            if (Time.timeScale != fixedTargetSpeed) {
+                Time.timeScale = fixedTargetSpeed;
             }
 
             if ((pendingReset || (CurrentInput != null && CurrentInput.Reset)) && !isDisconnected) {
@@ -1386,7 +1429,7 @@ namespace Zeepkist.Ai
         }
     }
 
-    public class JsonInputData { public float[][] p; public float t; public float rew; public bool pause; public string track; }
+    public class JsonInputData { public float[][] p; public float t; public float rew; public bool pause; public string track; public float speed; }
 
     public class UnityMainThreadDispatcher : MonoBehaviour {
         private static readonly Queue<Action> _executionQueue = new Queue<Action>();

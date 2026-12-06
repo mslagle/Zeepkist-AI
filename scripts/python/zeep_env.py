@@ -136,6 +136,13 @@ class ZeepkistEnv(gym.Env):
             self._send_input(self.last_steering, 0.0, 0.0, reset=False)
             time.sleep(0.005)
 
+    def set_game_speed(self, speed: float):
+        """Dynamically sets Unity Time.timeScale via UDP (e.g. 3.0x for fast search/RL, 1.0x for precision eval)."""
+        self.game_speed = float(np.clip(speed, 0.5, 4.0))
+        for _ in range(3):
+            self._send_input(self.last_steering, 0.0, 0.0, reset=False)
+            time.sleep(0.005)
+
     def get_run_metrics(self):
         """Returns current track progress metrics for Best-Weight Rollback Guard."""
         return {
@@ -591,7 +598,7 @@ class ZeepkistEnv(gym.Env):
         if self.instance_id != 0:
             return
         now = time.time()
-        if not force and (now - self._last_hud_write) < 0.10:
+        if not force and (now - self._last_hud_write) < 0.50:
             return
         self._last_hud_write = now
         try:
@@ -647,7 +654,11 @@ class ZeepkistEnv(gym.Env):
         self._send_input(steer_cmd, brake_cmd, arms_cmd)
 
         if not self._receive_telemetry():
+            self._telem_timeouts = getattr(self, "_telem_timeouts", 0) + 1
+            if self._telem_timeouts >= 25:
+                raise RuntimeError("Zeepkist telemetry stalled (process exited)")
             return self._get_obs(), 0.0, False, False, {}
+        self._telem_timeouts = 0
 
         t = self.last_telemetry
         if t and t.get('IsSpawned', False):
@@ -927,7 +938,8 @@ class ZeepkistEnv(gym.Env):
             "p": target_pts,
             "t": round(float(total_time), 1),
             "rew": round(float(self.episode_reward), 1),
-            "pause": bool(self.physics_paused)
+            "pause": bool(self.physics_paused),
+            "speed": round(float(getattr(self, "game_speed", 3.0)), 2)
         }
         msg = header + json.dumps(input_data, default=json_numpy_default).encode('utf-8')
         try:

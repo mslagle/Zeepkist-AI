@@ -54,33 +54,46 @@ def teacher_steer(obs, a1_w=0.88, gain=4.2, rx_gain=0.35, rx_clip=0.65, kd=0.0, 
 
 
 def eval_pure_nn(env, model, label="PURE NN", max_steps=12000, verbose=True):
-    obs, info = env.reset()
-    n_wps = len(env.ghost_frames) if env.ghost_frames else 1
-    n_before = len(get_finishes())
-    t0 = time.time()
-    last_wp = -50
-    obs_list, wp_list = [], []
-    for step in range(max_steps):
-        act, _ = model.predict(obs, deterministic=True)
-        obs_list.append(obs.copy())
-        wp_list.append(env.last_ghost_index)
-        obs, rew, term, trunc, info = env.step(act)
-        wp = env.last_ghost_index
-        if verbose and wp >= last_wp + max(30, n_wps // 12):
-            last_wp = wp
-            d = env.last_telemetry or {}
-            gh = env.ghost_frames[min(wp, n_wps - 1)] if env.ghost_frames else {'s': 0.0}
-            spd = d.get("Speed", 0.0) * 3.6
-            print(f"[{label}] wp={wp:3d}/{n_wps} spd={spd:5.1f}(gh={gh['s']:5.1f}) rx={float(obs[7]):+5.2f} gr={int(obs[54]>0.5)} act={act[0]:+.2f}", flush=True)
-        if term or trunc:
-            time.sleep(1.5)
-            fins = get_finishes()
-            new_fin = fins[n_before:] if len(fins) > n_before else []
-            reason = info.get("termination_reason")
-            beat = (reason == "Finished") and any("BeatAuthor=True" in l for l in new_fin)
-            print(f"[{label} DONE] Reason={reason} | wp={wp}/{n_wps} | steps={step} | wall={time.time()-t0:.1f}s | {new_fin[-1] if new_fin else 'NO_FINISH'}", flush=True)
-            return beat, reason, wp, n_wps, obs_list, wp_list, new_fin
-    return False, "MaxSteps", env.last_ghost_index, n_wps, obs_list, wp_list, []
+    policy = model.policy
+    policy.set_training_mode(False)
+    low = env.action_space.low
+    high = env.action_space.high
+    for attempt in range(2):
+        obs, info = env.reset()
+        n_wps = len(env.ghost_frames) if env.ghost_frames else 1
+        n_before = len(get_finishes())
+        t0 = time.time()
+        last_wp = -50
+        obs_list, wp_list = [], []
+        with torch.inference_mode():
+            for step in range(max_steps):
+                x = torch.from_numpy(obs).unsqueeze(0)
+                act = policy.action_net(policy.mlp_extractor.forward_actor(x)).squeeze(0).numpy()
+                act = np.clip(act, low, high)
+                obs_list.append(obs.copy())
+                wp_list.append(env.last_ghost_index)
+                obs, rew, term, trunc, info = env.step(act)
+                wp = env.last_ghost_index
+                if verbose and wp >= last_wp + max(30, n_wps // 12):
+                    last_wp = wp
+                    d = env.last_telemetry or {}
+                    gh = env.ghost_frames[min(wp, n_wps - 1)] if env.ghost_frames else {'s': 0.0}
+                    spd = d.get("Speed", 0.0) * 3.6
+                    print(f"[{label}] wp={wp:3d}/{n_wps} spd={spd:5.1f}(gh={gh['s']:5.1f}) rx={float(obs[7]):+5.2f} gr={int(obs[54]>0.5)} act={act[0]:+.2f}", flush=True)
+                if term or trunc:
+                    if attempt == 0 and step <= 45:
+                        time.sleep(0.5)
+                        break
+                    time.sleep(1.5)
+                    fins = get_finishes()
+                    new_fin = fins[n_before:] if len(fins) > n_before else []
+                    reason = info.get("termination_reason")
+                    beat = (reason == "Finished") and any("BeatAuthor=True" in l for l in new_fin)
+                    print(f"[{label} DONE] Reason={reason} | wp={wp}/{n_wps} | steps={step} | wall={time.time()-t0:.1f}s | {new_fin[-1] if new_fin else 'NO_FINISH'}", flush=True)
+                    return beat, reason, wp, n_wps, obs_list, wp_list, new_fin
+            else:
+                return False, "MaxSteps", env.last_ghost_index, n_wps, obs_list, wp_list, []
+    return False, "StaleReset", 0, 1, [], [], []
 
 
 def teacher_action(obs, a1_w=0.88, gain=4.2, rx_gain=0.35, rx_clip=0.65, kd=0.0, kh=0.0, use_lidar=True, use_ghost_ab=True, match_speed=False):
@@ -194,19 +207,68 @@ def collect_teacher(env, a1_w=0.88, gain=4.2, rx_gain=0.35, kd=0.0, kh=0.0, use_
     return False, False, obs_list, act_list, []
 
 
-def finetune_bc(env, model, obs_list, act_list, epochs=120, lr=3.5e-4, augment=True, save_path=MODEL_PATH):
+REPLAY_BUF_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bc_replay_buffer.npz")
+
+
+def update_replay_buffer(uid, obs_list, act_list, max_per_track=240):
+    """Stores evenly-sampled (obs, act) anchor frames for a solved/completed track so BC never forgets past tracks."""
+    if not uid or len(obs_list) < 20:
+        return
+    try:
+        idx = np.linspace(0, len(obs_list) - 1, min(max_per_track, len(obs_list)), dtype=int)
+        o_sub = np.asarray([obs_list[i] for i in idx], dtype=np.float32)
+        a_sub = np.asarray([act_list[i] for i in idx], dtype=np.float32)
+        store = {}
+        if os.path.exists(REPLAY_BUF_PATH):
+            with np.load(REPLAY_BUF_PATH) as z:
+                for k in z.files:
+                    store[k] = z[k]
+        store[f"{uid}__obs"] = o_sub
+        store[f"{uid}__act"] = a_sub
+        tmp_p = REPLAY_BUF_PATH + ".tmp.npz"
+        np.savez_compressed(tmp_p, **store)
+        os.replace(tmp_p, REPLAY_BUF_PATH)
+    except Exception:
+        pass
+
+
+def load_replay_buffer(exclude_uid=None):
+    """Loads multi-track replay anchors (excluding current track) for continual BC retention."""
+    if not os.path.exists(REPLAY_BUF_PATH):
+        return None, None
+    try:
+        obs_all, act_all = [], []
+        with np.load(REPLAY_BUF_PATH) as z:
+            uids = sorted({k[:-5] for k in z.files if k.endswith("__obs")})
+            for u in uids:
+                if u == exclude_uid:
+                    continue
+                if f"{u}__act" in z.files:
+                    obs_all.append(z[f"{u}__obs"])
+                    act_all.append(z[f"{u}__act"])
+        if not obs_all:
+            return None, None
+        return np.concatenate(obs_all, axis=0), np.concatenate(act_all, axis=0)
+    except Exception:
+        return None, None
+
+
+def finetune_bc(env, model, obs_list, act_list, epochs=120, lr=3.5e-4, augment=True, save_path=MODEL_PATH, replay_uid=None):
     env.set_physics_pause(True)
-    X = torch.tensor(np.array(obs_list, dtype=np.float32))
-    Y = torch.tensor(np.array(act_list, dtype=np.float32))
+    # Use contention-free CPU for tiny [128,128] MLP BC: Windows WDDM throttles CUDA while Fullscreen Zeepkist renders 3D frames
+    dev = torch.device("cpu")
+    X = torch.tensor(np.array(obs_list, dtype=np.float32), device=dev)
+    Y = torch.tensor(np.array(act_list, dtype=np.float32), device=dev)
     if augment:
-        X_aug, Y_aug = [X], [Y]
-        for dx in (-0.4, -0.2, 0.2, 0.4):
+        # Weight the exact teacher rollout 2x and add +/-0.22m recovery copies
+        X_aug, Y_aug = [X, X], [Y, Y]
+        for dx in (-0.22, 0.22):
             Xa = X.clone()
             Ya = Y.clone()
             Xa[:, 7] += dx
             Xa[:, 23] += dx
             Xa[:, 26] += dx
-            Ya[:, 0] = torch.clamp(Ya[:, 0] + dx * 0.30, -1.0, 1.0)
+            Ya[:, 0] = torch.clamp(Ya[:, 0] + dx * 0.34, -1.0, 1.0)
             X_aug.append(Xa)
             Y_aug.append(Ya)
         X_all = torch.cat(X_aug, dim=0)
@@ -214,30 +276,68 @@ def finetune_bc(env, model, obs_list, act_list, epochs=120, lr=3.5e-4, augment=T
     else:
         X_all, Y_all = X, Y
 
+    # Optional multi-track continual replay anchors (prevents catastrophic forgetting across 42 tracks)
+    r_obs, r_act = load_replay_buffer(exclude_uid=replay_uid) if replay_uid else (None, None)
+    X_rep = torch.tensor(r_obs, dtype=torch.float32, device=dev) if r_obs is not None else None
+    Y_rep = torch.tensor(r_act, dtype=torch.float32, device=dev) if r_act is not None else None
+
     policy = model.policy
+    policy.to(dev)
+    # Direction-preserving Tanh desaturation: if hidden weights drifted huge over many tracks
+    # (saturating >90% of Tanh units), uniformly rescale (weight, bias) together so every neuron's
+    # learned decision hyperplane (w.x + b = 0) is 100% preserved while restoring active Tanh gradients.
+    with torch.no_grad():
+        for layer, cap in [(policy.mlp_extractor.policy_net[0], 0.12), (policy.mlp_extractor.policy_net[2], 0.14)]:
+            mean_w = float(layer.weight.abs().mean())
+            if mean_w > 0.45:
+                s = cap / mean_w
+                layer.weight.mul_(s)
+                layer.bias.mul_(s)
+                print(f"[BC] Rescaled saturated policy layer (mean|w| {mean_w:.3f} -> {cap:.3f}) to restore Tanh plasticity.", flush=True)
     policy.set_training_mode(True)
-    opt = torch.optim.Adam(policy.parameters(), lr=lr)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.04)
     N = len(X_all)
-    for ep in range(epochs):
-        perm = torch.randperm(N)
-        loss_sum = 0.0
-        for i in range(0, N, 128):
-            idx = perm[i:i + 128]
+    bs = 512
+    epochs_eff = epochs
+    lr_eff = lr
+    opt = torch.optim.AdamW(policy.parameters(), lr=lr_eff, weight_decay=1.5e-2)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs_eff, eta_min=lr_eff * 0.03)
+    t_bc = time.time()
+    for ep in range(epochs_eff):
+        perm = torch.randperm(N, device=dev)
+        loss_acc = torch.zeros((), device=dev)
+        n_batches = 0
+        for i in range(0, N, bs):
+            idx = perm[i:i + bs]
             xb, yb = X_all[idx], Y_all[idx]
             features = policy.extract_features(xb)
             latent_pi = policy.mlp_extractor.forward_actor(features)
             pred = policy.action_net(latent_pi)
             loss = F.mse_loss(pred[:, 0], yb[:, 0]) * 4.0 + F.mse_loss(pred[:, 1:], yb[:, 1:]) * 2.5
-            opt.zero_grad()
+            if X_rep is not None and len(X_rep) >= 64:
+                ridx = torch.randint(0, len(X_rep), (min(512, len(X_rep)),), device=dev)
+                xr, yr = X_rep[ridx], Y_rep[ridx]
+                pr = policy.action_net(policy.mlp_extractor.forward_actor(policy.extract_features(xr)))
+                loss = loss + 0.03 * (F.mse_loss(pr[:, 0], yr[:, 0]) * 4.0 + F.mse_loss(pr[:, 1:], yr[:, 1:]) * 2.5)
+            opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
-            loss_sum += float(loss.item())
+            loss_acc += loss.detach()
+            n_batches += 1
         sched.step()
-        if (ep + 1) % max(1, epochs // 3) == 0:
-            print(f"[BC] Epoch {ep+1}/{epochs} | loss={loss_sum / max(1, N / 128):.5f}", flush=True)
+        if (ep + 1) % max(1, epochs_eff // 3) == 0:
+            print(f"[BC:{dev.type}] Epoch {ep+1}/{epochs_eff} | loss={float(loss_acc.item()) / max(1, n_batches):.5f} ({time.time()-t_bc:.1f}s)", flush=True)
     policy.set_training_mode(False)
-    model.save(save_path)
+    policy.to("cpu")
+    tmp_path = save_path + ".tmp.zip"
+    for attempt in range(3):
+        try:
+            model.save(tmp_path)
+            os.replace(tmp_path, save_path)
+            break
+        except Exception as e:
+            time.sleep(0.5)
+            if attempt == 2:
+                model.save(save_path)
     env.set_physics_pause(False)
 
 

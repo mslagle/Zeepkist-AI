@@ -68,7 +68,7 @@ def _send_udp_track_switch(uid, in_port=9091):
 def _is_zeepkist_running():
     try:
         out = subprocess.check_output(
-            ["powershell", "-NoProfile", "-Command", "(Get-Process -Name 'Zeepkist' -ErrorAction SilentlyContinue).Count"],
+            ["powershell", "-NoProfile", "-Command", "@(Get-Process -Name 'Zeepkist' -ErrorAction SilentlyContinue).Count"],
             stderr=subprocess.DEVNULL,
         ).decode().strip()
         return int(out) > 0 if out.isdigit() else False
@@ -76,22 +76,25 @@ def _is_zeepkist_running():
         return False
 
 
-def launch_track(uid, wait_timeout=45.0):
-    if _is_zeepkist_running():
-        print(f"[SWITCH] Zeepkist already running! Sending in-game UDP track switch to '{uid}'...", flush=True)
-        _send_udp_track_switch(uid)
-        time.sleep(2.0)
-    else:
-        launcher = r"m:\Code\ZeepkistAi\scripts\launch_instances.ps1"
-        subprocess.run(
-            [
-                "powershell", "-ExecutionPolicy", "Bypass", "-Command",
-                f"& '{launcher}' -Instances 1 -Track '{uid}' -RebuildMod:$false",
-            ],
-        )
+def _launch_visible_via_scheduled_task(uid):
+    """Launches Zeepkist visibly in the user's interactive desktop session via the ZeepkistAiLauncher Scheduled Task."""
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    track_file = os.path.join(repo_root, "scripts", "next_track.txt")
+    with open(track_file, "w", encoding="utf-8") as f:
+        f.write(uid.strip())
+    print(f"[SCHED_LAUNCH] Launching Zeepkist visibly in Fullscreen for '{uid}' via Scheduled Task 'ZeepkistAiLauncher'...", flush=True)
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command", "Start-ScheduledTask -TaskName 'ZeepkistAiLauncher'"],
+        check=True,
+    )
+
+
+def _wait_for_track_tcp(uid, wait_timeout=45.0, abort_if_process_dies=False):
     t0 = time.time()
     while time.time() - t0 < wait_timeout:
         time.sleep(1.2)
+        if abort_if_process_dies and (time.time() - t0) > 4.0 and not _is_zeepkist_running():
+            return None
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(2.0)
@@ -120,6 +123,24 @@ def launch_track(uid, wait_timeout=45.0):
                     return float(data.get("AuthorTime", 0.0))
         except Exception:
             pass
+    return None
+
+
+def launch_track(uid, wait_timeout=55.0):
+    if _is_zeepkist_running():
+        print(f"[SWITCH] Zeepkist already running! Sending in-game UDP track switch to '{uid}'...", flush=True)
+        _send_udp_track_switch(uid)
+        time.sleep(2.5)
+        at = _wait_for_track_tcp(uid, wait_timeout=30.0, abort_if_process_dies=True)
+        if at is not None:
+            return at
+        print(f"[SWITCH FALLBACK] In-game switch to '{uid}' did not complete; relaunching visibly via Scheduled Task...", flush=True)
+
+    _launch_visible_via_scheduled_task(uid)
+    time.sleep(4.0)
+    at = _wait_for_track_tcp(uid, wait_timeout=wait_timeout, abort_if_process_dies=False)
+    if at is not None:
+        return at
     raise RuntimeError(f"Timed out waiting for track '{uid}' on TCP 9092")
 
 
